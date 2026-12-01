@@ -75,10 +75,11 @@ python main.py build
 | `query_tools.py` | 查詢路徑的 `search_catalog`（條件 + 名稱關鍵字）與 `get_item_details`（細節與同款其他顏色），`search`、`details` 試查 |
 | `semantic.py` | 查詢路徑的 `semantic_search`：一句描述找意思最接近的商品。先 `build` 建商品向量（存在 repo 外的 `data/semantic/`） |
 | `eval_semantic.py` | 語意檢索的 W8 驗收：情境查詢的相關率 |
+| `ranking.py` | 只有說明、沒有程式：召回為了排序而那樣設計的理由，以及排序這一層不該做的事 |
 | `eda.ipynb` | 資料探索：推導建模共識（附錄 A 統計、缺失值規格、基準線） |
 
-`evaluate.py` 與 `recall.py` 目前只供 import，沒有在 `main.py` 的 `COMMANDS`
-註冊指令。之後的排序模組平行放在同一層。
+`main.py` 只註冊了 `build`（轉檔）。其他模組直接用 `python <檔名>.py` 執行，用法寫在
+各檔開頭；`evaluate.py`、`recall.py` 只供 import。
 
 **`recall.py` 的模組 docstring 是這個專案最長的一份說明**，裡面有【名詞對照】
 （撈中率、MAP@12、2.5% 目標分別是什麼、屬於哪一階段）和【待解決】（目前的瓶頸
@@ -113,6 +114,28 @@ Markdown 表格，以及年齡分布、價格分布、月交易量、長尾集�
 3178 萬筆明細若整包拉進 pandas 會吃掉約 6.2 GB。
 
 輸出是一張 Markdown 表格，19 項資料探索統計，可直接貼進報告。
+
+### 推薦與查詢工具
+
+macOS 上 LightGBM 需要系統元件 libomp（`brew install libomp`，裝不進虛擬環境）。
+
+```bash
+python recommend.py train                        # 訓練排序模型（約 30 秒）
+python recommend.py build                        # 建推薦用的表，「今天」= 2020-09-23（約 30 秒）
+python recommend.py demo 顧客ID --where '{"product_type": "Dress", "price_max": 30}'
+python semantic.py build                         # 建商品向量，第一次要幾分鐘
+python semantic.py search "elegant midi dress in chiffon" --where '{"price_band": "low"}'
+python query_tools.py search --where '{"product_type": "Sweater", "colour": "Red"}'
+python query_tools.py details 0706016001
+```
+
+- `train` 要用 09-09 那一週的候選池 `data/candidates/cand_2020-09-09.parquet`，沒有的話先在 Python 裡
+  跑 `recall.build(con, "2020-09-09", "2020-09-16", save=True)` 產生。
+- **`recommend.py` 或 `filters.py` 的價格規則改過之後，要重跑 `build`**。舊的表跟新程式對不上時，
+  `recommend()` 會直接報錯並告訴你要重建。
+- `python recommend.py check`（一致性與延遲檢查）要比對 09-09 那一週，所以要先多建一份：
+  `python recommend.py build --as-of 2020-09-09`。
+- 條件的格式（品牌線、類別、顏色、價位上限、價格帶）見 `filters.py` 開頭，四個工具共用。
 
 ## 為什麼用 DuckDB 而不是 SQLite
 
@@ -154,6 +177,7 @@ git config core.hooksPath .githooks
 2. 推上去之前先確認清單：`git status`
 3. 推上去後在 GitHub 開 Pull Request，請對方看過再合併
 4. 拿最新版：`git switch main && git pull`
+5. PR 合併後 GitHub 會自動刪掉那個分支；本機用 `git fetch --prune` 清掉已刪分支的紀錄
 
 ## 目前進度
 
@@ -161,14 +185,19 @@ git config core.hooksPath .githooks
 |---|---|---|
 | W3 | 執行提案 | 完成 |
 | W4 | 資料管線、探索分析、評估框架、B0 / B1 基準線 | 完成（B0 0.00710、B1 0.00927，保留週）|
-| W5 | 召回模組：四源 + 候選池組裝 + 撈中率 | 四源完成；ALS 兩種用法比較完成；撈中率 30% 未達成 |
-| W6–W7 | LightGBM 排序模型 | 未開始 |
-| W8 | 商品文字向量 + ChromaDB（語意檢索那一源） | 未開始 |
+| W5 | 召回模組：四源 + 候選池組裝 + 撈中率 | 四源完成；ALS 兩種用法比較完成；四折 CV 與自動檢查完成；撈中率 30% 未達成 |
+| W6–W7 | 排序模型、`recommend()` | 完成：保留週 MAP@12 LightGBM 0.0324（上線版）、三模型名次融合 0.0327；`recommend()` 延遲 p95 約 0.04 秒。FastAPI 端點未做 |
+| W8 | 語意檢索與查詢工具 | 完成：`semantic_search`（改寫後相關率 90.0%，使用者人工抽查未做）、`search_catalog`、`get_item_details`、價格條件。向量用 DuckDB 逐件比對，沒有用 ChromaDB |
+| W9 起 | 對話 LLM Agent、模擬對話評估、介面、人工評估 | 未開始 |
+
+**已知限制：** `recommend()` 還沒用到語意檢索 —— 對話裡的情境詞（「婚禮要穿的」）目前
+不影響推薦結果，只有硬性條件會。
 
 W5 的驗收標準有兩條，**一條達成、一條沒有**：
 
-1. 「保留週被召回的比例 ≥ 30%」—— 目前在驗證週是 19.2%。決議是先做 W6 的排序模型，
+1. 「保留週被召回的比例 ≥ 30%」—— 目前在驗證週是 19.2%。當時的決議是先做 W6 的排序模型，
    看它實際發揮到上限的幾成，再決定要不要放大候選池（理由見 `recall.py` 的【待解決】）。
+   排序已經做完，但還沒回頭評估要不要放大候選池。
 2. 「ALS 兩種用法完成比較」—— **達成**。第二種（顧客隱因子對全商品打分，
    `recall.als`）接在池子裡；第一種（商品隱因子算商品相似度，`recall.als_similar`）
    實作完成但刻意沒接進 `SOURCES`：它的邊際效率 0.0277%／候選（最好的設定 0.0308%）
