@@ -299,7 +299,10 @@ def candidates(customer_id: str, as_of: str = AS_OF) -> pd.DataFrame:
 
 
 def features(customer_id: str, article_ids: list[str], as_of: str = AS_OF) -> pd.DataFrame:
-    """排序特徵（不含候選池欄位）。規則同 ranking_compare.frame()。"""
+    """排序特徵（不含候選池欄位）。規則同 ranking_compare.frame()。
+
+    回傳的列照 article_ids 的順序排：補位靠這個順序決定名次。
+    """
     con, *_ , meta = _load(as_of)
     df = con.execute(f"""
         WITH cand AS (SELECT unnest(?::VARCHAR[]) AS article_id),
@@ -337,7 +340,10 @@ def features(customer_id: str, article_ids: list[str], as_of: str = AS_OF) -> pd
         LEFT JOIN same USING (article_id)""",
         [list(article_ids), customer_id, customer_id]).df()
     df["product_group_name"] = df["product_group_name"].map(meta["product_group_codes"]).fillna(-1)
-    return df
+    # DuckDB 的 JOIN 不保證保留輸入順序（實測補位的 12 件會被打亂），照 article_ids 排回來
+    order = {a: i for i, a in enumerate(article_ids)}
+    return df.sort_values("article_id", key=lambda s: s.map(order), kind="stable",
+                          ignore_index=True)
 
 
 def _reason(r, labels: dict) -> str:
