@@ -8,6 +8,7 @@
 - Python 3.10 以上
 - 套件：`duckdb`、`pandas`、`numpy`、`scipy`、`implicit`、`matplotlib`、`ipykernel`（見 `requirements.txt`）
 - `implicit` 是召回階段的 ALS 用的，只有 `recall.als()` 會 import 它
+- `lightgbm`、`xgboost`、`catboost` 是排序比較（`ranking_compare.py`）用的；macOS 上 LightGBM 需要先 `brew install libomp`
 
 裝在虛擬環境裡，不要裝到全域 Python：
 
@@ -66,6 +67,9 @@ python main.py build
 | `prepare.py` | CSV → Parquet 轉檔 |
 | `evaluate.py` | 評估層：MAP@12 打分、答案卷、召回撈中率、B0 / B1 基準線 |
 | `recall.py` | 第一階段候選召回：回購、分群熱門、共購、ALS 四源 + 候選池組裝 |
+| `recall_cv.py` | 召回參數的四折 cross-validation（採用規則）與各源名額的 recall–budget 曲線 |
+| `recall_checks.py` | 召回的自動檢查：資料洩漏測試、ALS 可重現性 |
+| `ranking_compare.py` | 第二階段排序比較：LightGBM / XGBoost / CatBoost + 名次融合，四週滾動驗證；特徵、採用規則與結果見檔頭 |
 | `eda.ipynb` | 資料探索：推導建模共識（附錄 A 統計、缺失值規格、基準線） |
 
 `evaluate.py` 與 `recall.py` 目前只供 import，沒有在 `main.py` 的 `COMMANDS`
@@ -152,17 +156,19 @@ git config core.hooksPath .githooks
 |---|---|---|
 | W3 | 執行提案 | 完成 |
 | W4 | 資料管線、探索分析、評估框架、B0 / B1 基準線 | 完成（B0 0.00710、B1 0.00927，保留週）|
-| W5 | 召回模組：四源 + 候選池組裝 + 撈中率 | 四源完成；兩條驗收標準都還沒達成 |
+| W5 | 召回模組：四源 + 候選池組裝 + 撈中率 | 四源完成；ALS 兩種用法比較完成；撈中率 30% 未達成 |
 | W6–W7 | LightGBM 排序模型 | 未開始 |
 | W8 | 商品文字向量 + ChromaDB（語意檢索那一源） | 未開始 |
 
-W5 的驗收標準有兩條，**兩條都還沒達成**：
+W5 的驗收標準有兩條，**一條達成、一條沒有**：
 
 1. 「保留週被召回的比例 ≥ 30%」—— 目前在驗證週是 19.2%。決議是先做 W6 的排序模型，
    看它實際發揮到上限的幾成，再決定要不要放大候選池（理由見 `recall.py` 的【待解決】）。
-2. 「ALS 兩種用法完成比較」—— 目前只實作了第二種（以顧客隱因子對全商品打分，
-   `model.recommend`）。第一種（以商品隱因子算商品相似度）還沒做。
-   已經比較過的是 BM25 加權與 factors 維度，那是同一種用法的消融，不是兩種用法的比較。
+2. 「ALS 兩種用法完成比較」—— **達成**。第二種（顧客隱因子對全商品打分，
+   `recall.als`）接在池子裡；第一種（商品隱因子算商品相似度，`recall.als_similar`）
+   實作完成但刻意沒接進 `SOURCES`：它的邊際效率 0.0277%／候選（最好的設定 0.0308%）
+   比四源裡最低的回購 0.0395% 還差，在「池子不放大」的前提下給它名額一定虧。
+   完整比較表見 `recall.py` 的 `ALS_SIM_TOP_N` 註解。
 
 保留週的數字封存中，只在 W5 收尾時量一次，所以這裡引的召回數字一律是驗證週。
 
