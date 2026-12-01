@@ -34,9 +34,28 @@ Dark Grey、Light Grey 還是會出現。這裡每個條件只對應一個欄位
   - 只有使用者明確說「要／不要」的才填。「最好是碎花」這類偏好寫進查詢句，不要填進表格
     （vault《LLM 提示詞》規則 4）
 
-**價格條件暫緩。** 表格目前沒有價格欄位，原因與已查過的資料見 vault《設計決策紀錄》第 10 項。
-LLM 若傳了 price_max 或 price_band 會直接報錯，不會默默忽略 —— 忽略的話使用者說
-「30 歐元以內」卻拿到 80 歐元的大衣。要補的位置在 _PRICE_KEYS 與 to_sql() 裡標了 TODO。
+**價格條件**（2026-12-01 定案）
+
+    欄位         意思                       能填的值
+    price_max    價位上限，單位是歐元（約）  正的數字，例如 30
+    price_band   價格帶                     low / mid / high（平價／中價／高價），可填一串
+
+    例：「30 歐元以內的平價或中價洋裝」
+        {"product_type": "Dress", "price_max": 30, "price_band": ["low", "mid"]}
+
+  - **一件商品的價格是它最常見的成交價 × 590**（dataset.PRICE_SCALE）。同一件商品常因打折
+    有好幾種成交價，最常見的那個最接近官網標價（9.99、19.99 這種）；平均價會被折扣拉成
+    16.98 這種數字（4 成商品的平均價和最常見價差超過 10%）。平手時取較高的，較可能是原價。
+    幣別依 Kaggle 社群推測是歐元，未經官方證實，所以顯示時要說「約」。
+  - **價格帶在「品牌線 × 細類」裡切三等分**，例如女裝洋裝自己切、童裝洋裝自己切。只按細類
+    切的話，童裝會把切點往下拉：女裝洋裝只有 17% 算平價，「高價童裝外套」只找得到 5%。
+    某個組合已賣出的商品不到 PRICE_GROUP_MIN 件時，改用整個細類一起切。剛好落在切點上的
+    價格歸到便宜的那一段。
+  - **從來沒賣出過的商品（995 件）不知道價格**：有價格條件時排除，沒有時照常出現，價格是 None。
+  - 使用者說「30 歐元以內」，LLM 直接填 price_max=30，換算由程式處理。「便宜一點」是把
+    price_band 往下調一段，由 LLM 決定。
+  - 價格存在 art_price 表，要跟商品表在同一條連線上。查詢工具開連線時呼叫
+    ensure_price_table()；推薦路線在 recommend.py build 時存進它的資料庫檔。
 """
 from __future__ import annotations
 
@@ -64,11 +83,60 @@ _SAME_AS = {
     "Flat shoes": "Flat shoe",
 }
 
-# TODO（價格，vault《設計決策紀錄》第 10 項）：補做時把 price_max、price_band 加進 FORM，
-# 並在 to_sql() 加上對應的條件。在那之前，傳這兩欄會報錯。
-_PRICE_KEYS = {"price_max", "price_band"}
+# 價格的兩個條件不在 FORM 裡：它們不是商品表的欄位，而是查 art_price 表
+PRICE_KEYS = ("price_max", "price_band")
+PRICE_BANDS = ("low", "mid", "high")
+PRICE_GROUP_MIN = 30    # 品牌線 × 細類已賣出的商品少於這個數，價格帶改用整個細類切
 
 _values: dict[str, dict[str, list[str]]] | None = None
+
+
+def price_sql(as_of: str = dataset.HOLD_END) -> str:
+    """每件商品的價格與價格帶，只用 as_of 以前的成交。回傳一段 SELECT，呼叫端自己建表。
+
+    欄位：article_id、price（最常見成交價 × 590，四捨五入到分）、price_band（low/mid/high）。
+    從來沒賣出過的商品不在表裡。規則見檔案開頭的【價格條件】。
+    """
+    return f"""
+        WITH counted AS (
+            SELECT article_id, price, count(*) AS n FROM tx
+            WHERE t_dat < '{as_of}' GROUP BY 1, 2),
+        p AS (
+            -- 最常見的成交價；平手取較高的（折扣價比原價低）
+            SELECT article_id, round(price * {dataset.PRICE_SCALE}, 2) AS price FROM (
+                SELECT article_id, price,
+                       row_number() OVER (PARTITION BY article_id ORDER BY n DESC, price DESC) AS rk
+                FROM counted)
+            WHERE rk = 1),
+        cut AS (
+            SELECT p.article_id, p.price,
+                   count(*) OVER fine AS n_fine,
+                   quantile_cont(p.price, 1 / 3.0) OVER fine AS q1_fine,
+                   quantile_cont(p.price, 2 / 3.0) OVER fine AS q2_fine,
+                   quantile_cont(p.price, 1 / 3.0) OVER kind AS q1_kind,
+                   quantile_cont(p.price, 2 / 3.0) OVER kind AS q2_kind
+            FROM p JOIN art_c a USING (article_id)
+            WINDOW fine AS (PARTITION BY a.index_group_name, a.product_type_name),
+                   kind AS (PARTITION BY a.product_type_name))
+        SELECT article_id, price,
+               CASE WHEN price <= CASE WHEN n_fine >= {PRICE_GROUP_MIN} THEN q1_fine ELSE q1_kind END
+                        THEN 'low'
+                    WHEN price >  CASE WHEN n_fine >= {PRICE_GROUP_MIN} THEN q2_fine ELSE q2_kind END
+                        THEN 'high'
+                    ELSE 'mid' END AS price_band
+        FROM cut"""
+
+
+def has_price_table(con: duckdb.DuckDBPyConnection) -> bool:
+    """這條連線上有沒有 art_price。"""
+    return con.execute("""SELECT count(*) FROM duckdb_tables()
+        WHERE table_name = 'art_price' AND database_name = current_database()""").fetchone()[0] > 0
+
+
+def ensure_price_table(con: duckdb.DuckDBPyConnection, as_of: str = dataset.HOLD_END) -> None:
+    """在這條連線上建 art_price，已經有就跳過。查詢工具開連線時呼叫一次，約 1 秒。"""
+    if not has_price_table(con):
+        con.execute(f"CREATE TABLE art_price AS {price_sql(as_of)}")
 
 
 def _load_values(con: duckdb.DuckDBPyConnection) -> dict[str, dict[str, list[str]]]:
@@ -106,8 +174,21 @@ def allowed_values(con: duckdb.DuckDBPyConnection | None = None) -> dict[str, li
 
     每個值以第一種寫法代表（例如 Earring 代表 Earring 與 Earrings）。
     """
-    return {key: sorted(_SAME_AS.get(g[0], g[0]) for g in groups.values())
-            for key, groups in _vals(con).items()}
+    out = {key: sorted(_SAME_AS.get(g[0], g[0]) for g in groups.values())
+           for key, groups in _vals(con).items()}
+    out["price_band"] = list(PRICE_BANDS)
+    return out
+
+
+def _price_max(v) -> float:
+    """price_max 收數字或數字字串（LLM 有時會傳 "30"），其他一律報錯。"""
+    try:
+        x = float(v) if not isinstance(v, bool) else float("nan")
+    except (TypeError, ValueError):
+        x = float("nan")
+    if not x > 0:       # 也擋掉 NaN
+        raise ValueError(f"price_max 要填正的數字，單位是歐元，例如 30。收到的是 {v!r}")
+    return x
 
 
 def to_sql(constraints: dict | None, alias: str = "a",
@@ -122,20 +203,29 @@ def to_sql(constraints: dict | None, alias: str = "a",
     constraints = constraints or {}
     vals = _vals(con)
 
-    price = _PRICE_KEYS & constraints.keys()
-    if price:
-        raise ValueError(
-            f"價格條件 {sorted(price)} 目前還不支援（暫緩，見 vault《設計決策紀錄》第 10 項）。"
-            "拿掉價格條件再查一次，並告訴使用者目前還不能依價格篩選。"
-            "不要把價格寫進查詢句：商品文字裡沒有價格，寫了也比對不到。")
-    unknown = constraints.keys() - FORM.keys()
+    unknown = constraints.keys() - FORM.keys() - set(PRICE_KEYS)
     if unknown:
-        raise ValueError(f"沒有 {sorted(unknown)} 這個條件。能用的條件：{sorted(FORM)}")
+        raise ValueError(f"沒有 {sorted(unknown)} 這個條件。"
+                         f"能用的條件：{sorted(FORM) + list(PRICE_KEYS)}")
+
+    # 價格：先檢查值，條件等下跟其他條件一起接
+    price_max = constraints.get("price_max")
+    price_max = None if price_max is None else _price_max(price_max)
+    bands = constraints.get("price_band")
+    bands = [bands] if isinstance(bands, str) else list(bands or [])
+    bands = [str(b).lower() for b in bands]
+    wrong = [b for b in bands if b not in PRICE_BANDS]
+    if wrong:
+        raise ValueError(f"price_band 沒有 {wrong} 這個值。能填的值：{list(PRICE_BANDS)}"
+                         "（平價／中價／高價）")
+    if (price_max is not None or bands) and con is not None and not has_price_table(con):
+        raise RuntimeError("這條連線沒有價格表 art_price。查詢工具請先呼叫 "
+                           "filters.ensure_price_table(con)；推薦路線請重跑 python recommend.py build")
 
     # 先把每欄的值換成資料裡的原始寫法
     picked: dict[str, list[str]] = {}
     for key, v in constraints.items():
-        if v is None:
+        if key in PRICE_KEYS or v is None:
             continue
         items = [v] if isinstance(v, str) else list(v)
         if not items:
@@ -171,6 +261,15 @@ def to_sql(constraints: dict | None, alias: str = "a",
         # 但「不要黑色」不該剔掉顏色不明的商品
         col = f"{alias}.{FORM['colour_exclude']}"
         conds.append(f"({col} IS NULL OR {isin(FORM['colour_exclude'], picked['colour_exclude'], negate=True)})")
+
+    # 價格查 art_price：沒賣出過的商品不在表裡，有價格條件時自然被排除
+    if price_max is not None:
+        params.append(price_max)
+        conds.append(f"{alias}.article_id IN (SELECT article_id FROM art_price WHERE price <= ?)")
+    if bands:
+        params.extend(bands)
+        conds.append(f"{alias}.article_id IN (SELECT article_id FROM art_price "
+                     f"WHERE price_band IN ({', '.join('?' * len(bands))}))")
 
     sellable = sellable_condition(alias)
     if sellable:

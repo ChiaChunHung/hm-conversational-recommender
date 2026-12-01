@@ -13,8 +13,8 @@
         「朋友婚禮要穿的」→ "elegant midi dress in chiffon or satin, flowy"
     改寫規則與提示詞草稿在 vault《LLM 提示詞》。（vault《設計決策紀錄》第 5 項）
 
- 2. **價格條件暫緩。** 條件表格目前不能篩價格，LLM 傳了會報錯。
-    原因、已查過的資料與初步提案在 vault《設計決策紀錄》第 10 項；要補的位置在 filters.py。
+ 2. **價格走條件表格，不要寫進查詢句。** 商品文字裡沒有價格，寫了也比對不到。
+    「30 歐元以內」填 price_max=30、「平價」填 price_band="low"，規則見 filters.py。
 
 ======================================================================
 
@@ -205,6 +205,7 @@ def _search_con(model: str) -> tuple[duckdb.DuckDBPyConnection, int]:
         # array_inner_product 才吃得下
         con.execute(f"CREATE TABLE vec AS SELECT article_id, v::FLOAT[{dim}] AS v "
                     f"FROM read_parquet('{path}')")
+        filters.ensure_price_table(con)
         _cons[model] = (con, dim)
     return _cons[model]
 
@@ -219,8 +220,9 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
                  同款只留最像的那個顏色，預設開。不開的話前 12 名可能是同一件洋裝的
                  12 種顏色。使用者指定的顏色在 constraints 先篩，不受影響
 
-    回傳每件商品一個 dict：編號、名稱、類型、大類、顏色、品牌線、相似度。
-    多帶名稱和類型，LLM 寫回覆時可以直接引用，不用再查一次。
+    回傳每件商品一個 dict：查詢工具的共用欄位（編號、名稱、類型、大類、顏色、品牌線、
+    約略價格、價格帶，見 query_tools.py 開頭）加上相似度。
+    多帶名稱、類型和價格，LLM 寫回覆時可以直接引用，不用再查一次。
 
     條件太嚴時回傳會少於 k 件，甚至是空的。呼叫端要自己看長度；
     要不要放寬條件或追問使用者，是對話 LLM 的決定，不在這裡處理。
@@ -234,9 +236,10 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
     # 相似度一樣時用編號排，同樣的查詢每次結果都一樣
     rows = con.execute(f"""
         SELECT a.article_id, a.prod_name, a.product_type_name, a.product_group_name,
-               a.perceived_colour_master_name, a.index_group_name,
+               a.perceived_colour_master_name, a.index_group_name, p.price, p.price_band,
                array_inner_product(e.v, ?::FLOAT[{dim}]) AS similarity
         FROM vec e JOIN art_c a USING (article_id)
+        LEFT JOIN art_price p USING (article_id)
         {"WHERE " + " AND ".join(conds) if conds else ""}
         {"QUALIFY row_number() OVER (PARTITION BY a.product_code "
          "ORDER BY similarity DESC, a.article_id) = 1" if one_per_product else ""}
@@ -244,8 +247,9 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
         LIMIT {int(k)}
     """, [q.tolist()] + params).fetchall()
 
-    cols = ["article_id", "prod_name", "product_type", "product_group", "colour",
-            "index_group", "similarity"]
+    # 欄位名稱與 query_tools.search_catalog、get_item_details 相同
+    cols = ["article_id", "name", "product_type", "product_group", "colour",
+            "index_group", "approx_price", "price_band", "similarity"]
     out = [dict(zip(cols, r)) for r in rows]
     for r in out:
         r["similarity"] = round(r["similarity"], 4)
@@ -273,8 +277,10 @@ def main() -> None:
         rows = semantic_search(a.query, json.loads(a.where) if a.where else None, a.k,
                                model=a.model)
         for i, r in enumerate(rows, 1):
+            price = f"約 €{r['approx_price']:.2f}" if r["approx_price"] is not None else "價格未知"
             print(f"{i:>2}. {r['similarity']:.3f}  {r['article_id']}  {r['product_type']:<14} "
-                  f"{r['colour']:<10} {r['index_group']:<14} {r['prod_name']}")
+                  f"{r['colour']:<10} {r['index_group']:<14} {price:>10} "
+                  f"{r['price_band'] or '—':<4}  {r['name']}")
 
 
 if __name__ == "__main__":

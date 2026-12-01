@@ -41,8 +41,9 @@ MAP@12 0.0324），所以這裡上線的就是那個被量過的模型。
 
 【對話條件與補位】
 
-條件用 filters.py 的固定表格（品牌線、大類、細類、顏色、排除顏色），在打分之前篩掉
-不符合的候選（提案的條件門檻）。價格條件 filters.py 還不支援，傳了會報錯。
+條件用 filters.py 的固定表格（品牌線、大類、細類、顏色、排除顏色、價位上限、價格帶），
+在打分之前篩掉不符合的候選（提案的條件門檻）。價格表 art_price 在 build() 時用同一個
+as_of 建好，規則與查詢工具共用（見 filters.py），同一件商品在兩條路線顯示的價格一樣。
 
 篩完不足 k 件時，用「近 14 天熱銷榜、同樣套用條件」補位，跳過重複（共識 §2 的
 B0 補位，加上條件）。條件很窄、熱銷榜上找不到時，再從全目錄符合條件的商品裡依近 28 天
@@ -194,7 +195,7 @@ def build(as_of: str = AS_OF) -> None:
     np.savez(_als_path(as_of), user=np.asarray(model.user_factors),
              item=np.asarray(model.item_factors), item_ids=items["article_id"].to_numpy())
 
-    # 商品特徵：與 ranking_compare.frame() 的 item 相同；price_all 只給顯示價格用
+    # 商品特徵：與 ranking_compare.frame() 的 item 相同
     con.execute(f"""
         CREATE TABLE srv.item_feat AS
         SELECT article_id,
@@ -203,9 +204,11 @@ def build(as_of: str = AS_OF) -> None:
                count(*) FILTER (WHERE t_dat >= '{d(28)}') AS item_sales_28d,
                count(DISTINCT customer_id) FILTER (WHERE t_dat >= '{d(7)}') AS item_buyers_7d,
                avg(price) FILTER (WHERE t_dat >= '{d(28)}') AS item_price_28d,
-               date_diff('day', min(t_dat), DATE '{as_of}') AS item_age_days,
-               avg(price) AS price_all
+               date_diff('day', min(t_dat), DATE '{as_of}') AS item_age_days
         FROM tx WHERE t_dat < '{as_of}' GROUP BY 1""")
+
+    # 顯示與價格條件用的價格、價格帶：規則在 filters.py，跟查詢工具同一份
+    con.execute(f"CREATE TABLE srv.art_price AS {filters.price_sql(as_of)}")
 
     # 補位用熱銷榜：近 14 天，同 evaluate.top_k 的排序
     con.execute(f"""
@@ -228,6 +231,9 @@ def _load(as_of: str):
     """載入一次就重用：DuckDB 連線、ALS 向量、模型。"""
     import lightgbm as lgb
     con = duckdb.connect(str(_db_path(as_of)), read_only=True)
+    if not filters.has_price_table(con):
+        raise RuntimeError(f"{_db_path(as_of).name} 是舊版，沒有價格表。請重跑："
+                           f"python recommend.py build --as-of {as_of}")
     als = np.load(_als_path(as_of), allow_pickle=True)
     meta = json.loads(META_PATH.read_text())
     booster = lgb.Booster(model_file=str(MODEL_PATH))
@@ -320,8 +326,7 @@ def features(customer_id: str, article_ids: list[str], as_of: str = AS_OF) -> pd
                coalesce(co.n, 0) / nullif(cu.cust_n, 0) AS pref_colour,
                coalesce(dp.n, 0) / nullif(cu.cust_n, 0) AS pref_department,
                i.item_price_28d / cu.cust_avg_price AS price_ratio,
-               same.days_since_bought_item,
-               i.price_all
+               same.days_since_bought_item
         FROM cand c
         JOIN art_raw a USING (article_id)
         CROSS JOIN cu
@@ -395,23 +400,25 @@ def recommend(customer_id: str, constraints: dict | None = None, k: int = 12,
         if pad:
             items = pd.concat([items, features(customer_id, pad, as_of)], ignore_index=True)
 
+    # 商品欄位與查詢工具（query_tools.py、semantic.py）同名；價格從 art_price 拿，兩條路線一致
     info = con.execute("""
-        SELECT a.article_id, a.prod_name, a.product_type_name, a.perceived_colour_master_name,
-               a.index_group_name, i.price_all
-        FROM art_c a LEFT JOIN item_feat i USING (article_id)
+        SELECT a.article_id, a.prod_name, a.product_type_name, a.product_group_name,
+               a.perceived_colour_master_name, a.index_group_name, p.price, p.price_band
+        FROM art_c a LEFT JOIN art_price p USING (article_id)
         WHERE list_contains(?::VARCHAR[], a.article_id)""", [items["article_id"].tolist()]).df().set_index("article_id")
     out = []
     for rank, r in enumerate(items.to_dict("records"), 1):
         a = info.loc[r["article_id"]]
-        price = a["price_all"]
         out.append({
             "rank": rank,
             "article_id": r["article_id"],
             "name": a["prod_name"],
             "product_type": a["product_type_name"],
+            "product_group": a["product_group_name"],
             "colour": a["perceived_colour_master_name"],
             "index_group": a["index_group_name"],
-            "approx_price": None if pd.isna(price) else round(float(price) * dataset.PRICE_SCALE, 2),
+            "approx_price": None if pd.isna(a["price"]) else float(a["price"]),
+            "price_band": None if pd.isna(a["price_band"]) else a["price_band"],
             "sources": [s for s in SOURCES if r.get(f"from_{s}") == 1] or ["padding"],
             "reason": _reason(r, labels),
         })
@@ -507,9 +514,9 @@ def main() -> None:
         res = recommend(a.customer_id, json.loads(a.where) if a.where else None, a.k)
         print(json.dumps(res["meta"], ensure_ascii=False))
         for it in res["items"]:
-            price = f"約 {it['approx_price']:.0f}" if it["approx_price"] else "—"
+            price = f"約 €{it['approx_price']:.2f}" if it["approx_price"] is not None else "價格未知"
             print(f"{it['rank']:>2}. {it['article_id']}  {it['name'][:24]:<24} {it['product_type']:<14} "
-                  f"{it['colour']:<10} {price:>6}  {it['reason']}")
+                  f"{it['colour']:<10} {price:>10} {it['price_band'] or '—':<4}  {it['reason']}")
     else:
         ok = check_parity()
         check_latency()

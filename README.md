@@ -71,7 +71,10 @@ python main.py build
 | `recall_checks.py` | 召回的自動檢查：資料洩漏測試、ALS 可重現性 |
 | `ranking_compare.py` | 第二階段排序比較：LightGBM / XGBoost / CatBoost + 名次融合，四週滾動驗證；特徵、採用規則與結果見檔頭 |
 | `recommend.py` | 推薦路徑 `recommend(顧客, 條件)`：給一位顧客回傳前 12 件與推薦理由。先 `train`、`build` 事先算好表（存在 repo 外的 `data/serving/`，約 1.6 GB），`demo` 試查、`check` 做一致性與延遲檢查 |
-| `filters.py` | 硬性條件的共用表格（品牌線、類別、顏色、排除顏色），`recommend.py` 與語意檢索共用；取自 `semantic-search` 分支，內容未改 |
+| `filters.py` | 硬性條件的共用表格（品牌線、類別、顏色、排除顏色、價位上限、價格帶）與價格表的規則，推薦路徑和三個查詢工具共用 |
+| `query_tools.py` | 查詢路徑的 `search_catalog`（條件 + 名稱關鍵字）與 `get_item_details`（細節與同款其他顏色），`search`、`details` 試查 |
+| `semantic.py` | 查詢路徑的 `semantic_search`：一句描述找意思最接近的商品。先 `build` 建商品向量（存在 repo 外的 `data/semantic/`） |
+| `eval_semantic.py` | 語意檢索的 W8 驗收：情境查詢的相關率 |
 | `eda.ipynb` | 資料探索：推導建模共識（附錄 A 統計、缺失值規格、基準線） |
 
 `evaluate.py` 與 `recall.py` 目前只供 import，沒有在 `main.py` 的 `COMMANDS`
