@@ -92,9 +92,31 @@ def _check_model(model: str) -> dict:
 _encoders: dict = {}
 
 
+def _load_lightgbm_first() -> None:
+    """在 PyTorch 之前先載入 LightGBM，避免同一個程式裡兩者並用時當掉。
+
+    PyTorch 和 LightGBM 各自帶一份 OpenMP（讓多顆 CPU 核心分工的 C 函式庫：
+    torch/lib/libomp.dylib 與 brew 裝的 libomp）。macOS 上實測：先載入 PyTorch，
+    之後 LightGBM 讀模型時會 segmentation fault；先載入 LightGBM 就正常。
+    對話 agent 會在同一個程式裡，依對話任意先後呼叫 semantic_search 與 recommend，
+    所以在 PyTorch 載入前把順序固定下來。
+
+    只是 import，不做別的。沒裝 LightGBM、或缺 libomp 載入失敗就略過：那代表這個
+    程式本來就用不了 recommend，不會撞到。升級 torch 或 lightgbm 後要重測：
+
+        python -c "import semantic, recommend; semantic.semantic_search('dress', k=1);
+                   recommend.recommend('x'); print('ok')"
+    """
+    try:
+        import lightgbm  # noqa: F401
+    except (ImportError, OSError):
+        pass
+
+
 def _encoder(model: str):
     """模型一個行程只載入一次：載入要幾秒，轉一句話只要幾毫秒。"""
     if model not in _encoders:
+        _load_lightgbm_first()
         try:
             from sentence_transformers import SentenceTransformer
         except ModuleNotFoundError as e:
