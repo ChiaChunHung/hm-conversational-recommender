@@ -1,12 +1,12 @@
 """
 語意檢索的驗收：W8 標準是「情境詞查詢人工檢視相關率 ≥ 80%」。
 
-做法（vault《設計決策紀錄》第 12 項）：
+做法：
 
   1. 約 20 個情境，每個測兩個版本：
        原句     使用者會講的話，例如 "outfit for a friend's wedding"
-       改寫後   照 vault《LLM 提示詞》規則改寫，例如 "elegant midi dress in chiffon or satin"
-     改寫版的相關率明顯比原句高，就證明改寫有用（第 5 項的決定）
+       改寫後   寫材質、剪裁、風格，不寫場合本身，例如 "elegant midi dress in chiffon or satin"
+     改寫版的相關率明顯比原句高，就證明「對話 LLM 先改寫再查」這個設計有用
   2. 每個查詢取前 12 件，由**獨立的 agent** 標記相關／不相關
        - 只看得到情境和商品，看不到是哪個模型、哪個版本找到的
        - 用原本的情境判斷（「適不適合參加婚禮」），不是用改寫句判斷，
@@ -52,7 +52,7 @@ _KIDS = {"index_group": "Baby/Children"}
 #   constraints  LLM 從對話裡聽得出來的硬性條件。只填品牌線：情境本身通常就隱含了
 #                是誰要穿，不填的話男裝會混進女性情境，這不是語意檢索該負責的錯
 #   raw          使用者原本會講的話（英文）
-#   rewritten    照 vault《LLM 提示詞》規則改寫：寫材質、剪裁、風格，不寫場合本身
+#   rewritten    改寫後的查詢：寫材質、剪裁、風格，不寫場合本身
 SCENARIOS = [
     dict(id="wedding_guest", situation="女性受邀參加朋友的婚禮，當賓客要穿的衣服", constraints=_WOMEN,
          raw="outfit for a friend's wedding",
