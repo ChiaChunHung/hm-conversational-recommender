@@ -1,0 +1,60 @@
+{"id": 1, "customer": "member", "text": "推薦我幾件衣服", "route": ["recommend"], "constraints": {}}
+{"id": 2, "customer": "member", "text": "最近有什麼適合我的？", "route": ["recommend"], "constraints": {}}
+{"id": 3, "customer": "member", "text": "幫我挑幾件上衣", "route": ["recommend"], "constraints": {"product_group": ["Garment Upper body"]}}
+{"id": 4, "customer": "member", "text": "推薦我洋裝，不要黑色", "route": ["recommend"], "constraints": {"product_type": ["Dress"], "colour_exclude": ["Black"]}}
+{"id": 5, "customer": "member", "text": "我想買褲子，有什麼推薦", "route": ["recommend"], "constraints": {"product_type": ["Trousers"]}}
+{"id": 6, "customer": "member", "text": "幫我挑雙鞋", "route": ["recommend"], "constraints": {"product_group": ["Shoes"]}}
+{"id": 7, "customer": "member", "text": "推薦一些男裝", "route": ["recommend"], "constraints": {"index_group": ["Menswear"]}}
+{"id": 8, "customer": "member", "text": "幫我小孩挑幾件衣服", "route": ["recommend", "clarify"], "constraints": {"index_group": ["Baby/Children"]}}
+{"id": 9, "customer": "member", "text": "有什麼適合我的毛衣嗎", "route": ["recommend"], "constraints": {"product_type": ["Sweater"]}}
+{"id": 10, "customer": "member", "text": "推薦我白色或米色的上衣", "route": ["recommend"], "constraints": {"product_group": ["Garment Upper body"], "colour": ["White", "Beige"]}}
+{"id": 11, "customer": "member", "text": "根據我之前買的，推薦一下", "route": ["recommend"], "constraints": {}}
+{"id": 12, "customer": "member", "text": "有沒有適合我的外套，不要灰色也不要黑色", "route": ["recommend"], "constraints": {"product_type": ["Jacket", "Coat"], "colour_exclude": ["Grey", "Black"]}}
+{"id": 13, "customer": "member", "text": "幫我挑幾件運動服", "route": ["recommend", "clarify"], "constraints": {"index_group": ["Sport"]}}
+{"id": 14, "customer": "member", "text": "推薦我內衣", "route": ["recommend"], "constraints": {"product_group": ["Underwear"]}}
+{"id": 15, "customer": "member", "text": "有什麼好看的洋裝", "route": ["recommend"], "constraints": {"product_type": ["Dress"]}}
+{"id": 16, "customer": "member", "text": "幫我配一套，我想要裙子", "route": ["recommend"], "constraints": {"product_type": ["Skirt"]}}
+{"id": 17, "customer": "member", "text": "推薦我包包", "route": ["recommend"], "constraints": {"product_type": ["Bag"]}}
+{"id": 18, "customer": "member", "text": "給我一些 T 恤的推薦", "route": ["recommend"], "constraints": {"product_type": ["T-shirt"]}}
+{"id": 19, "customer": "member", "text": "我想要藍色的東西，推薦一下", "route": ["recommend"], "constraints": {"colour": ["Blue"]}}
+{"id": 20, "customer": "member", "text": "幫我挑女裝", "route": ["recommend", "clarify"], "constraints": {"index_group": ["Ladieswear"]}}
+{"id": 21, "customer": "member", "text": "我要參加朋友婚禮，想找一件洋裝", "route": ["semantic_search"], "constraints": {"product_type": ["Dress"]}}
+{"id": 22, "customer": "anon", "text": "有沒有適合露營的外套", "route": ["semantic_search"], "constraints": {"product_type": ["Jacket"]}}
+{"id": 23, "customer": "anon", "text": "我想找寬鬆的亞麻襯衫", "route": ["semantic_search"], "constraints": {"product_type": ["Shirt"], "text_attrs": ["linen"]}}
+{"id": 24, "customer": "anon", "text": "找一件碎花洋裝", "route": ["semantic_search"], "constraints": {"product_type": ["Dress"]}}
+{"id": 25, "customer": "member", "text": "想要一件很保暖的冬天大衣，不要黑色", "route": ["semantic_search"], "constraints": {"product_type": ["Coat"], "colour_exclude": ["Black"]}}
+{"id": 26, "customer": "anon", "text": "有高腰的直筒牛仔褲嗎", "route": ["semantic_search"], "constraints": {"product_type": ["Trousers"], "text_attrs": ["high waist"]}}
+{"id": 27, "customer": "anon", "text": "找面試穿的西裝外套", "route": ["semantic_search"], "constraints": {"product_type": ["Blazer"]}}
+{"id": 28, "customer": "anon", "text": "夏天去海邊要穿的比基尼", "route": ["semantic_search", "search_catalog"], "constraints": {"product_group": ["Swimwear"]}}
+{"id": 29, "customer": "anon", "text": "有沒有連帽的運動上衣", "route": ["semantic_search"], "constraints": {"product_type": ["Hoodie"], "text_attrs": ["hood"]}}
+{"id": 30, "customer": "member", "text": "我想找針織開襟衫，最好是米色", "route": ["semantic_search"], "constraints": {"product_type": ["Cardigan"]}}
+{"id": 31, "customer": "anon", "text": "找男生的格子襯衫", "route": ["semantic_search"], "constraints": {"index_group": ["Menswear"], "product_type": ["Shirt"]}}
+{"id": 32, "customer": "anon", "text": "有沒有適合跑步的緊身褲", "route": ["semantic_search"], "constraints": {"product_type": ["Leggings/Tights"]}}
+{"id": 33, "customer": "anon", "text": "我想要一件綠色的緞面裙子", "route": ["semantic_search"], "constraints": {"product_type": ["Skirt"], "colour": ["Green"]}}
+{"id": 34, "customer": "anon", "text": "嬰兒穿的棉質包屁衣", "route": ["semantic_search"], "constraints": {"index_group": ["Baby/Children"], "product_type": ["Bodysuit"]}}
+{"id": 35, "customer": "anon", "text": "找一雙可以上班穿的平底鞋", "route": ["semantic_search"], "constraints": {"product_type": ["Flat shoe"]}}
+{"id": 36, "customer": "anon", "text": "有沒有oversize的帽T", "route": ["semantic_search"], "constraints": {"product_type": ["Hoodie"]}}
+{"id": 37, "customer": "anon", "text": "想要蕾絲的胸罩，不要白色", "route": ["semantic_search"], "constraints": {"product_type": ["Bra"], "colour_exclude": ["White"]}}
+{"id": 38, "customer": "member", "text": "約會穿的上衣，要紅色", "route": ["semantic_search"], "constraints": {"product_group": ["Garment Upper body"], "colour": ["Red"]}}
+{"id": 39, "customer": "anon", "text": "找毛茸茸的拖鞋", "route": ["semantic_search"], "constraints": {"product_type": ["Slippers"]}}
+{"id": 40, "customer": "anon", "text": "有沒有防水的外套", "route": ["semantic_search"], "constraints": {"product_type": ["Jacket"]}}
+{"id": 41, "customer": "anon", "text": "有沒有 Perrie 那條褲子", "route": ["search_catalog"], "constraints": {}}
+{"id": 42, "customer": "anon", "text": "我在找 Jade 系列", "route": ["search_catalog"], "constraints": {}}
+{"id": 43, "customer": "member", "text": "Tilly 那件洋裝還有嗎", "route": ["search_catalog"], "constraints": {"product_type": ["Dress"]}}
+{"id": 44, "customer": "anon", "text": "幫我找 Luna 的商品", "route": ["search_catalog"], "constraints": {}}
+{"id": 45, "customer": "anon", "text": "有賣 Ohlsson 嗎", "route": ["search_catalog"], "constraints": {}}
+{"id": 46, "customer": "anon", "text": "幫我找衣服", "route": ["clarify"], "constraints": {}}
+{"id": 47, "customer": "anon", "text": "我想買東西", "route": ["clarify"], "constraints": {}}
+{"id": 48, "customer": "anon", "text": "推薦一下", "route": ["clarify"], "constraints": {}}
+{"id": 49, "customer": "anon", "text": "有什麼好買的", "route": ["clarify", "recommend"], "constraints": {}}
+{"id": 50, "customer": "member", "text": "你們可以退貨嗎", "route": ["clarify"], "constraints": {}}
+{"id": 51, "customer": "anon", "text": "運費怎麼算", "route": ["clarify"], "constraints": {}}
+{"id": 52, "customer": "anon", "text": "你好", "route": ["clarify"], "constraints": {}}
+{"id": 53, "customer": "member", "text": "今天天氣怎樣", "route": ["clarify"], "constraints": {}}
+{"id": 54, "customer": "member", "text": "推薦我 300 塊以內的上衣", "route": ["recommend"], "constraints": {"product_group": ["Garment Upper body"]}}
+{"id": 55, "customer": "anon", "text": "有沒有便宜一點的黑色洋裝", "route": ["semantic_search", "recommend"], "constraints": {"product_type": ["Dress"], "colour": ["Black"]}}
+{"id": 56, "customer": "anon", "text": "有什麼好看的洋裝", "route": ["semantic_search"], "constraints": {"product_type": ["Dress"]}}
+{"id": 57, "customer": "anon", "text": "推薦一些女生的上衣", "route": ["semantic_search", "recommend"], "constraints": {"index_group": ["Ladieswear"], "product_group": ["Garment Upper body"]}}
+{"id": 58, "customer": "member", "text": "我想找一件黑色的長裙", "route": ["semantic_search", "recommend"], "constraints": {"product_type": ["Skirt"], "colour": ["Black"]}}
+{"id": 59, "customer": "member", "text": "recommend me some sweaters", "route": ["recommend"], "constraints": {"product_type": ["Sweater"]}}
+{"id": 60, "customer": "anon", "text": "looking for a red summer dress", "route": ["semantic_search"], "constraints": {"product_type": ["Dress"], "colour": ["Red"]}}
