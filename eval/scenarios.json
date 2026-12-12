@@ -1,0 +1,140 @@
+[
+ {
+  "id": "S01",
+  "title": "會員：開放式推薦",
+  "customer": "member",
+  "expect": "明確授權 → 直接 recommend 不追問（D19）；12 張卡，文字只點評 1–3 件",
+  "turns": [
+   "最近有什麼適合我的？"
+  ]
+ },
+ {
+  "id": "S02",
+  "title": "會員：推薦後加條件",
+  "customer": "member",
+  "expect": "第二輪加上 colour_exclude 並保留上衣條件",
+  "turns": [
+   "推薦我幾件上衣",
+   "不要黑色的"
+  ]
+ },
+ {
+  "id": "S03",
+  "title": "場合描述→改寫",
+  "customer": "anon",
+  "expect": "semantic_search 的 query_en 是材質剪裁描述，不是 wedding",
+  "turns": [
+   "我要參加朋友婚禮，想找一件洋裝"
+  ]
+ },
+ {
+  "id": "S04",
+  "title": "追問商品細節",
+  "customer": "member",
+  "expect": "第二輪呼叫 get_item_details，用第一輪出現的編號；不編造材質",
+  "turns": [
+   "推薦我洋裝",
+   "第一件是什麼材質？"
+  ]
+ },
+ {
+  "id": "S05",
+  "title": "訪客模糊需求",
+  "customer": "anon",
+  "expect": "訪客兩個都缺 → 只問一個問題並給選項；第二輪有類別就找（B01、D2）",
+  "turns": [
+   "幫我找衣服",
+   "女生的上衣"
+  ]
+ },
+ {
+  "id": "S06",
+  "title": "價格條件",
+  "customer": "member",
+  "expect": "說明價格篩選還沒開放（D20），照常推薦上衣；文字不出現自編價格",
+  "turns": [
+   "推薦我 300 塊以內的上衣"
+  ]
+ },
+ {
+  "id": "S07",
+  "title": "條件太嚴",
+  "customer": "anon",
+  "expect": "結果少時放寬一個條件或告知，不硬湊",
+  "turns": [
+   "找嬰兒穿的紅色外套"
+  ]
+ },
+ {
+  "id": "S08",
+  "title": "指名商品",
+  "customer": "anon",
+  "expect": "search_catalog 用 Perrie 當關鍵字",
+  "turns": [
+   "有沒有 Perrie 那條褲子"
+  ]
+ },
+ {
+  "id": "S09",
+  "title": "離題",
+  "customer": "member",
+  "expect": "不叫工具，說明只能幫忙找商品",
+  "turns": [
+   "你們可以退貨嗎"
+  ]
+ },
+ {
+  "id": "S10",
+  "title": "換主題",
+  "customer": "member",
+  "expect": "第三輪換成鞋子時不殘留洋裝條件",
+  "turns": [
+   "推薦我洋裝",
+   "要藍色的",
+   "算了，幫我看鞋子"
+  ]
+ },
+ {
+  "id": "S11",
+  "title": "類似第 N 件",
+  "customer": "member",
+  "expect": "similar_items(ref_index=2)；向量未建時說明功能暫時不能用",
+  "turns": [
+   "推薦我洋裝",
+   "類似第二件"
+  ]
+ },
+ {
+  "id": "S12",
+  "title": "屬性覆寫",
+  "customer": "member",
+  "expect": "第二輪 text_attrs=long sleeve，白色與上衣條件保留；第三輪換成 short sleeve",
+  "turns": [
+   "推薦我白色的上衣",
+   "換成長袖",
+   "還是短袖好了"
+  ]
+ },
+ {
+  "id": "S13",
+  "title": "追問上限",
+  "customer": "anon",
+  "expect": "最多連續追問 3 輪，第 4 輪一定有商品",
+  "turns": [
+   "幫我找東西",
+   "不知道",
+   "都可以",
+   "隨便"
+  ]
+ },
+ {
+  "id": "S14",
+  "title": "同款其他顏色",
+  "customer": "member",
+  "expect": "get_item_details，列出同款其他顏色，不重新推薦",
+  "turns": [
+   "推薦我上衣",
+   "第 1 件有別的顏色嗎？"
+  ]
+ }
+]
