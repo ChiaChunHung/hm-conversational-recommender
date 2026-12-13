@@ -1662,9 +1662,17 @@ def selftest() -> None:
     fc.script = [_ex("similar", refs=[2]), _resp("相似商品暫時不能用。")]
     want_ref = ag.state.last_recommendations[1]["article_id"]
     r = ag.turn("類似第二件")
-    ok("B06 reference_article 是最近清單的第 2 件；向量沒建時回錯誤、清單保留",
-       r["slots"]["reference_article"]["article_id"] == want_ref and r["result"].get("error")
-       and len(ag.state.last_recommendations) == 12, r["result"])
+    # 結果要看這台電腦有沒有建語意向量（python semantic.py build），兩種情況各驗各的
+    import semantic
+    if semantic._vec_path(semantic.DEFAULT_MODEL).exists():
+        cards = r["result"].get("items") or []
+        ok("B06 reference_article 是最近清單的第 2 件；有向量時回相似商品、不含它自己",
+           r["slots"]["reference_article"]["article_id"] == want_ref and not r["result"].get("error")
+           and cards and want_ref not in {c["article_id"] for c in cards}, r["result"])
+    else:
+        ok("B06 reference_article 是最近清單的第 2 件；向量沒建時回錯誤、清單保留",
+           r["slots"]["reference_article"]["article_id"] == want_ref and r["result"].get("error")
+           and len(ag.state.last_recommendations) == 12, r["result"])
     fc.script = [_ex("item_info", refs=[3]), _resp("第 3 件有其他顏色。")]
     r = ag.turn("第 3 件有別的顏色嗎")
     ok("B08 整輪：查細節、不推薦", r["action"] == "get_item_details" and r["result"]["details"])
