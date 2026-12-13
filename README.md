@@ -77,9 +77,9 @@ python main.py build
 | `semantic.py` | 查詢路徑的 `semantic_search`：一句描述找意思最接近的商品。先 `build` 建商品向量（存在 repo 外的 `data/semantic/`） |
 | `eval_semantic.py` | 語意檢索的 W8 驗收：情境查詢的相關率 |
 | `ranking.py` | 只有說明、沒有程式：召回為了排序而那樣設計的理由，以及排序這一層不該做的事 |
-| `agent.py` | 對話層：Claude Haiku 5.5 + 五個工具（recommend / semantic_search / search_catalog / similar_items / get_item_details，查詢類呼叫 `query_tools.py`、`semantic.py`），程式保存對話狀態並做事實檢核。規格與驗收條件見 `docs/agent_spec.md`。`selftest` 不需金鑰；`chat`、`once`、`bdd`、`scenarios`、`eval-routing` 需要 `.env` 裡的 `ANTHROPIC_API_KEY` |
-| `fact_checker.py` | 事實檢核器原型：證據帳本、檢核、重寫、兜底模板。目前 `agent.py` 用的是自己內建的檢核，這份還沒接上 |
-| `fact_checker_checks.py` | `fact_checker.py` 的自動檢查（19 項，不需要資料與金鑰） |
+| `agent.py` | 對話層：Claude Haiku 5.5 + 五個工具（recommend / semantic_search / search_catalog / similar_items / get_item_details，查詢類呼叫 `query_tools.py`、`semantic.py`），程式保存對話狀態，回覆經過 `fact_checker.py` 檢核。規格與驗收條件見 `docs/agent_spec.md`。`selftest` 不需金鑰；`chat`、`once`、`bdd`、`scenarios`、`eval-routing` 需要 `.env` 裡的 `ANTHROPIC_API_KEY` |
+| `fact_checker.py` | 事實檢核器：LLM 回覆裡的商品編號、數字、比較級、價格帶、款式說法都要有出處，沒過的先自動修、再重寫、最後刪句子；另有幻覺率統計 |
+| `fact_checker_checks.py` | `fact_checker.py` 的自動檢查（27 項，不需要資料與金鑰） |
 | `eval/` | 對話層評估資料：`routing_cases.jsonl`（60 句分流與條件標註）、`routing_holdout.jsonl`（40 句保留題）、`scenarios.json`（14 段多輪劇本）、`bdd_cases.json`（LLM 行為的驗收條件） |
 | `eda.ipynb` | 資料探索：推導建模共識（附錄 A 統計、缺失值規格、基準線） |
 

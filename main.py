@@ -121,7 +121,7 @@ def cmd_check(argv: list[str]) -> None:
 
     checks = [
         ("對話層：狀態、決策、引擎、事實檢核（不呼叫 LLM）", ["agent.py", "selftest"], []),
-        ("事實檢核器原型", ["fact_checker_checks.py"], []),
+        ("事實檢核器", ["fact_checker_checks.py"], []),
         ("推薦：線上與離線結果一致、回應速度", ["recommend.py", "check"],
          [recommend._db_path(recommend.TRAIN_WEEK), recommend._db_path(recommend.AS_OF)]),
     ]
