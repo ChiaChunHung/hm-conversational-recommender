@@ -1,14 +1,14 @@
 """
-事實檢核器的自動檢查。改 fact_checker.py 的規則之後都要重跑。
+事實檢核器（fact_checker.py）的自動檢查。改了檢核規則之後都要重跑。
 
     python fact_checker_checks.py
 
-不需要資料、不需要 API 金鑰：工具回傳用 fact_checker.sample_ledger() 的假資料，
-欄位與格式照 recommend.py、query_tools.py 的實際輸出。每個 test_ 函式也能用 pytest 跑。
+不需要資料、不需要 API 金鑰：商品用下面 SEEN 的假資料，欄位與 evidence 的格式照 agent.py 的
+Contract D。每個 test_ 函式也能用 pytest 跑。agent.py selftest 另外用真的引擎結果測同一套規則。
 
-一半的案例是「該擋的要擋下來」（捏造商品、錯的價格、錯的名次……），
-一半是「該放行的不能誤擋」（前幾輪的商品、四捨五入的價格、複述使用者預算……）。
-誤擋一樣是問題：會讓 LLM 一直重寫，最後全部掉到兜底模板。
+一半的案例是「該擋的要擋下來」（捏造的編號、錯的名次、錯的價格帶……），
+一半是「該放行的不能誤擋」（前幾輪的商品、複述使用者的預算、清單裡真的最好賣……）。
+誤擋一樣是問題：會讓 LLM 一直重寫，最後句子被刪光，回覆只剩商品卡。
 
 全部通過才印 PASS，否則以非零狀態結束。
 """
@@ -19,147 +19,176 @@ import sys
 
 import fact_checker as fc
 
-A1, A2, A3 = "0706016001", "0751471001", "0610776002"   # sample_ledger() 裡的三件
+A1, A2, A3, OLD = "0706016001", "0751471001", "0610776002", "0599580001"
 
 
-def kinds(draft, ledger=None) -> list[str]:
-    return [v.kind for v in fc.check(draft, ledger or fc.sample_ledger())]
+def _item(aid, name, band, price, ev):
+    return {"article_id": aid, "name": name, "product_type": "Dress", "colour": "Black",
+            "index_group": "Ladieswear", "approx_price": price, "price_band": band,
+            "reason": "（程式產生的理由）", "evidence": ev}
+
+
+def _pop(s7, s28, prev):
+    return {"sales_7d": s7, "sales_28d": s28, "sales_prev7d": prev, "trend_7d_vs_prev": round((s7 + 1) / (prev + 1), 2)}
+
+
+SEEN = {
+    A1: _item(A1, "Elizabeth dress", "mid", 29.99,
+              {"segment": {"group": "50-59 × Ladieswear", "window_days": 5, "rank": 26}, "popularity": _pop(168, 600, 120)}),
+    A2: _item(A2, "Gyda dress", "low", 19.99,
+              {"repurchase": {"days_since_bought": 12, "purchase_days_12w": 2}, "popularity": _pop(240, 500, 89)}),
+    A3: _item(A3, "Haley dress", "high", 49.99,
+              {"copurchase": {"with": [{"article_id": "0123456789", "name": "Sandal", "times": 7, "same_product": False}]},
+               "popularity": _pop(537, 1868, 1283)}),
+    OLD: _item(OLD, "Becka hoodie", "low", 24.99, {"popularity": _pop(30, 90, 25)}),   # 前幾輪的清單
+}
+CARDS = [SEEN[A1], SEEN[A2], SEEN[A3]]          # 這一輪的清單
+
+
+def bad(text, cards=CARDS, **kw) -> list[str]:
+    """沒過的檢核項目（空清單 = 放行）。"""
+    return [k for k, v in fc.check(text, SEEN, cards, **kw).items() if v and k != "ok"]
 
 
 # ── 該放行的 ──
 
-def test_structured_draft_passes():
-    d = {"text": "幫你挑了三件 30 歐元以內的洋裝：",
-         "items": [{"article_id": A1}, {"article_id": A2}, {"article_id": A3}]}
-    assert kinds(d) == []
+def test_own_evidence_passes():
+    assert bad(f"[[item:{A1}]] 是近 5 天熱銷第 26 名。") == []
+    assert bad(f"[[item:{A2}]] 你 12 天前買過。") == []
 
 
-def test_render_takes_fields_from_ledger():
-    out = fc.render({"text": "看看這些：", "items": [{"article_id": A2}]}, fc.sample_ledger())
-    assert "Gyda dress" in out and "約 €19.99" in out and "平價" in out
-    assert "常和你最近買的商品一起被購買" in out       # 沒寫 reason 就用工具的理由
-
-
-def test_tool_facts_in_text_pass():
-    assert kinds("第一件是近 5 天熱銷第 4 名，約 €24.99；第三件你 12 天前買過。") == []
-
-
-def test_rounded_price_passes():
-    assert kinds("大約 25 歐。") == []                  # 24.99 四捨五入
-
-
-def test_user_budget_echo_passes():
-    assert kinds("都在 30 欧元以内。") == []            # price_max=30 是使用者說的
+def test_sentence_without_item_can_use_any_evidence():
+    assert bad("其中有一件近 7 天賣出 240 件。") == []
 
 
 def test_earlier_turn_item_passes():
-    ledger = fc.sample_ledger()
-    ledger.new_turn()
-    ledger.record("search_catalog", {"constraints": {"product_type": "Sweater"}},
-                  [{"article_id": "0108775015", "name": "Strap top", "approx_price": 4.99,
-                    "price_band": "low"}])
-    assert kinds({"text": "", "items": [{"article_id": A1}]}, ledger) == []
+    assert bad(f"上一輪的 [[item:{OLD}]] 也可以搭。") == []
 
 
-def test_other_colours_are_evidence():
-    ledger = fc.Ledger()
-    ledger.record("get_item_details", {"article_ids": [A1]},
-                  [{"article_id": A1, "name": "Jade", "approx_price": 24.99, "price_band": "mid",
-                    "sales_7d": 31, "sales_28d": 120,
-                    "other_colours": [{"article_id": "0706016002", "colour": "Black",
-                                       "approx_price": 22.99, "price_band": "mid"}]}])
-    assert kinds({"text": "黑色款約 €22.99，近 28 天也賣得不錯。",
-                  "items": [{"article_id": "0706016002"}]}, ledger) == []
+def test_user_budget_echo_passes():
+    assert bad("都在 30 歐元以內。", budget=30) == []
 
 
-def test_id_without_leading_zero_matches():
-    assert kinds({"text": "", "items": [{"article_id": "706016001"}]}) == []
+def test_requested_band_echo_passes():
+    assert bad("幫你找了平價的洋裝。", cards=[SEEN[A1]], bands=["low"]) == []
 
 
-def test_json_string_draft():
-    assert kinds('{"text": "看看這件", "items": [{"article_id": "%s"}]}' % A1) == []
+def test_correct_band_passes():
+    assert bad(f"[[item:{A2}]] 是平價款。") == []
+
+
+def test_real_best_seller_passes():
+    assert bad(f"[[item:{A3}]] 最好賣。") == []
+
+
+def test_item_number_is_not_a_count():
+    assert bad("第 3 件可以看看。") == []
+    assert bad("這 3 件都不錯。") == []
+
+
+def test_style_allowed_when_describing_details():
+    assert bad(f"[[item:{A1}]] 的版型比較修身。", allow_style=True) == []
 
 
 # ── 該擋的 ──
 
-def test_unknown_item_blocked():
-    assert kinds({"text": "", "items": [{"article_id": "0999999001"}]}) == ["unknown_item"]
+def test_hallucinated_id_blocked():
+    assert bad("看看 [[item:0999999999]]。") == ["hallucinated_ids"]
 
 
-def test_unknown_id_in_text_blocked():
-    assert kinds("也可以看看 0999999001 這件。") == ["unknown_id"]
+def test_bare_id_blocked():
+    assert "bare_ids" in bad(f"編號 {A1} 這件。")
 
 
-def test_wrong_price_blocked():
-    assert kinds("只要 €17.99。") == ["price"]
-    assert kinds("大約 24 歐。") == ["price"]           # 24.99 四捨五入是 25，不是 24
+def test_bare_id_without_leading_zero_blocked():
+    assert "bare_ids" in bad(f"編號 {A1.lstrip('0')} 這件。")
 
 
-def test_wrong_rank_and_days_blocked():
-    assert kinds("熱銷第 1 名") == ["rank"]
-    assert kinds("近 3 天熱銷") == ["days"]
-    assert kinds("你 30 天前買過") == ["days"]
+def test_price_in_text_blocked():
+    assert "price_in_text" in bad("這件大概 €19.99。")
+    assert "price_in_text" in bad("只要 199 元。")
+
+
+def test_other_items_rank_blocked():
+    assert "unsupported_numbers" in bad(f"[[item:{A2}]] 是熱銷第 26 名。")       # 那是 A1 的名次
+
+
+def test_made_up_sales_blocked():
+    assert "unsupported_numbers" in bad("這件近 7 天賣出 99999 件。")
+
+
+def test_wrong_count_blocked():
+    assert "unsupported_numbers" in bad("我幫你找到 13 件。")
 
 
 def test_wrong_band_blocked():
-    assert kinds("都是高價款。") == ["band"]
+    assert bad(f"[[item:{A3}]] 是平價款。") == ["wrong_band"]                     # A3 是高價
+    assert bad("這些都是高價款。", cards=[SEEN[A1], SEEN[A2]]) == ["wrong_band"]   # 清單裡沒有高價
 
 
-def test_item_reason_uses_only_its_own_evidence():
-    # €19.99 是 A2 的價格，寫在 A1 的理由裡就不對；整段 text 層級則會放行（已知限制）
-    d = {"text": "", "items": [{"article_id": A1, "reason": "只要 €19.99"}]}
-    assert kinds(d) == ["price"]
-    d = {"text": "", "items": [{"article_id": A1, "reason": "平價又好搭"}]}
-    assert kinds(d) == ["band"]                          # A1 是中價
+def test_false_best_seller_blocked():
+    assert "unsupported_claims" in bad(f"[[item:{A1}]] 最好賣。")
 
 
-# ── 重寫與兜底 ──
-
-def test_respond_retries_then_passes():
-    drafts = iter([{"text": "", "items": [{"article_id": "0999999001"}]},
-                   {"text": "", "items": [{"article_id": A1}]}])
-    seen = []
-
-    def gen(feedback):
-        seen.append(feedback)
-        return next(drafts)
-
-    r = fc.respond(gen, fc.sample_ledger())
-    assert r.attempts == 2 and not r.passed_first_try and not r.used_fallback
-    assert seen[0] is None and "0999999001" in seen[1]  # 第二次有收到違規說明
-    assert "Jade" in r.text
+def test_false_trend_blocked():
+    assert "unsupported_claims" in bad(f"[[item:{A3}]] 銷量正在成長。")        # A3 近 7 天比前 7 天少
 
 
-def test_respond_falls_back_after_max_retries():
-    r = fc.respond(lambda fb: "第一名只要 €1！", fc.sample_ledger())
-    assert r.used_fallback and r.attempts == fc.MAX_RETRIES + 1
-    assert "Jade" in r.text and "€1！" not in r.text
+def test_style_without_description_blocked():
+    assert "style_without_description" in bad(f"[[item:{A1}]] 的版型比較修身。")
 
 
-def test_fallback_without_any_tool_result():
-    r = fc.respond(lambda fb: "€1", fc.Ledger())
-    assert r.used_fallback and "沒辦法確認" in r.text
+def test_name_in_text_blocked():
+    assert "name_in_text" in bad("推薦 Elizabeth dress，很好看。")
+
+
+# ── 修正與渲染 ──
+
+def test_autofix_name_and_style():
+    out = fc.autofix("推薦「Elizabeth dress」，很好看。它的版型很修身。", SEEN, CARDS)
+    assert f"[[item:{A1}]]" in out and "修身" not in out and bad(out) == []
+
+
+def test_autofix_collapses_duplicate_item():
+    out = fc.autofix(f"推薦 [[item:{A1}]]「Elizabeth dress」，很好看。", SEEN, CARDS)
+    assert out.count(f"[[item:{A1}]]") == 1, out
+
+
+def test_strip_violations_keeps_clean_sentences():
+    assert fc.strip_violations("第一句沒問題。這件 €20。最後一句。", SEEN, CARDS) == "第一句沒問題。最後一句。"
+
+
+def test_render_fills_names_and_cards():
+    text, cards = fc.render(f"推薦 [[item:{A2}]]。", SEEN, CARDS)
+    assert "「Gyda dress」[2]" in text and "約 €19.99" in text and len(cards) == 3
+
+
+def test_render_replaces_bare_id_without_leading_zero():
+    text, _ = fc.render(f"編號 {A2.lstrip('0')} 這件。", SEEN, CARDS)
+    body = text.split("\n\n")[0]                          # 商品卡上本來就有完整編號，只看回覆本文
+    assert "「Gyda dress」" in body and A2.lstrip("0") not in body, body
 
 
 def test_hallucination_rate():
-    ok = fc.Reply("x", True, 1, False)
-    bad = fc.Reply("x", False, 2, False)
-    assert fc.hallucination_rate([ok, ok, bad, bad]) == 0.5
+    drafts = [{}, {"name_in_text": ["x"]}, {"unsupported_numbers": ["rank:9"]}, {"wrong_band": ["平價"]}]
+    assert fc.hallucination_rate(drafts) == 0.5            # 直接寫名稱是格式問題，不算幻覺
+    assert fc.hallucination_rate([]) == 0.0
 
 
 def main() -> None:
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
-    failed = 0
+    fails = []
     for name, f in tests:
         try:
             f()
             print(f"  ok    {name}")
         except AssertionError as e:
-            failed += 1
-            print(f"  FAIL  {name} {e}")
-    print(f"\n{len(tests) - failed}/{len(tests)} 通過")
-    print("PASS" if not failed else "FAIL")
-    sys.exit(1 if failed else 0)
+            fails.append(name)
+            print(f"  FAIL  {name}  {e}")
+    print(f"\n{len(tests) - len(fails)}/{len(tests)} 通過")
+    if fails:
+        sys.exit(1)
+    print("PASS")
 
 
 if __name__ == "__main__":

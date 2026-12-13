@@ -33,7 +33,8 @@
    price_band 平價／中價／高價；換算與價格帶切點都在程式裡）。
  - **引擎用組員的模組，不在這裡重寫**：recommend.py（推薦）、query_tools.py（名稱查詢、商品細節）、
    semantic.py（語意檢索）。這裡只補對話層需要的：描述特徵篩選（D18）與結構化證據（Contract D）。
-   商品、價格、排名由程式渲染；LLM 的文字只能用 [[item:編號]] 指商品，並經過事實檢核（B11）。
+   商品、價格、排名由程式渲染；LLM 的文字只能用 [[item:編號]] 指商品，並經過事實檢核（B11，
+   規則在 fact_checker.py）。
  - **customer_id 由程式注入**，LLM 看不到也改不了（B15）。
  - **提示詞快取**：兩個系統提示詞都固定不變，標 cache_control。
 
@@ -66,6 +67,7 @@ from pathlib import Path
 
 import dataset
 import filters
+from fact_checker import autofix, check, hallucination_rate, render, strip_violations
 import query_tools as qt
 import recommend as rec
 
@@ -812,179 +814,10 @@ REPLY_SYSTEM = """你是 H&M 線上商店的購物助理，用繁體中文回覆
 - 「最好賣」「最熱門」「銷量最高」這類比較，只能用在 list_facts 列出的那件；不要自己比較。清單有幾件看 list_facts.count。
 - 講成長或下滑時，引用 sales_7d 與 sales_prev7d 的實際數字，不要從 trend_7d_vs_prev 反推。
 - 「成長」「上升」只能用在 trend_7d_vs_prev 大於 1 的商品；「下滑」只能用在小於 1 的。
+- 說「平價」「中價」「高價」時，要對得上該件商品的 price_band（low / mid / high）。
 - 不要從商品名稱推論特色（名稱有 wide 不代表版型寬、有 Slim 不代表合身）。名稱不是證據。
 - 清單類結果沒有商品描述，所以**不要講版型、剪裁、材質、布料、舒不舒服、保不保暖**；想知道的話建議使用者問細節。只有 get_item_details 的 details 裡有 description，才能講這些。
 - 結尾最多問一句要不要調整（換顏色、類似某一件、看細節）。"""
-
-_PLACEHOLDER = re.compile(r"\[\[item:\s*(\d{10})\s*\]\]")
-_BARE_ID = re.compile(r"(?<!\d)0\d{9}(?!\d)")
-_PRICE_TEXT = re.compile(r"(?:€|\$|NT\$?)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:元|塊|歐元|美元|克朗|€|USD|EUR|SEK|kr)\b",
-                         re.I)
-# 回覆裡可能引用的數字事實，以及它在 evidence 裡的出處（Contract D）
-_FACTS = {
-    "rank": re.compile(r"第\s*(\d+)\s*名"),
-    "days_ago": re.compile(r"(\d+)\s*天前"),
-    "window": re.compile(r"近\s*(\d+)\s*天"),
-    "sales": re.compile(r"(?:賣出|售出|賣了|銷量)\D{0,3}(\d+)"),
-    "percent": re.compile(r"(\d+(?:\.\d+)?)\s*[%％]"),
-    "times": re.compile(r"(\d+)\s*次"),
-    "count": re.compile(r"(?<!第)(?<![\d.])(\d+)\s*件"),     # 「找到 13 件」「增加到 6 件」；「第 3 件」是編號，不算
-}
-
-
-def facts(ev: dict | None) -> dict[str, set[str]]:
-    """一件商品的 evidence 能支持哪些數字。"""
-    f = {k: set() for k in _FACTS}
-    ev = ev or {}
-    if ev.get("segment"):
-        f["rank"].add(str(ev["segment"]["rank"]))
-        f["window"].add(str(ev["segment"]["window_days"]))
-    if ev.get("repurchase"):
-        f["days_ago"].add(str(ev["repurchase"]["days_since_bought"]))
-        f["times"].add(str(ev["repurchase"]["purchase_days_12w"]))
-    for a in (ev.get("copurchase") or {}).get("with", []):
-        f["times"].add(str(a["times"]))
-    pop = ev.get("popularity") or {}
-    for k, w in (("sales_7d", "7"), ("sales_28d", "28"), ("sales_prev7d", "7")):
-        if pop.get(k) is not None:
-            f["sales"].add(str(pop[k]))
-            f["count"].add(str(pop[k]))
-            f["window"].add(w)
-    pd_ = ev.get("padding") or {}
-    if pd_.get("rank") is not None:
-        f["rank"].add(str(pd_["rank"]))
-        f["window"].add("14")
-    for v in (ev.get("history_match") or {}).values():
-        if v is not None:
-            f["percent"].add(str(round(100 * v)))
-    return f
-
-
-def _merge(fs: list[dict[str, set[str]]]) -> dict[str, set[str]]:
-    return {k: set().union(*(f[k] for f in fs)) if fs else set() for k in _FACTS}
-
-
-_SUPERLATIVE = re.compile(r"最好賣|最熱門|最暢銷|賣最好|賣得最好|銷量最高|最受歡迎|最多人買")
-_TREND_UP = re.compile(r"成長|上升|往上|增加|升溫")
-_TREND_DOWN = re.compile(r"下滑|下降|減少|降溫")
-# 款式、材質的說法。清單類結果只給 LLM 名稱與證據、沒有商品描述，講這些一定是猜的（多半從名稱猜）
-_STYLE_CLAIM = re.compile(r"修身|寬鬆|合身|顯瘦|版型|剪裁|垂墜|彈性|材質|布料|面料|舒適|保暖|透氣|輕薄|厚實|柔軟")
-
-
-def check(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False,
-          budget: float | None = None) -> dict:
-    """事實檢核（B11）：回傳違規清單，ok=True 代表可以放行。
-
-    數字必須出自 evidence。句子裡有 [[item:編號]] 時，只能用**那幾件**的證據
-    （不能把 A 的排名講成 B 的）；沒提到商品的句子，可以用任何一件的證據。
-    """
-    everything = _merge([facts(it.get("evidence")) for it in seen.values()])
-    small = {str(n) for n in range(1, 4)} | ({str(len(cards))} if cards else set())   # 「挑 3 件」「這 12 件」
-    everything["count"] |= small
-    bad = []
-    for sent in re.split(r"(?<=[。！？!?\n；;])", text):
-        ids = [a for a in _PLACEHOLDER.findall(sent) if a in seen]
-        allowed = _merge([facts(seen[a].get("evidence")) for a in ids]) if ids else everything
-        if ids:
-            allowed["count"] |= small
-        plain = _PLACEHOLDER.sub("", sent)
-        for kind, pat in _FACTS.items():
-            bad += [f"{kind}:{n}" for n in pat.findall(plain)
-                    if str(round(float(n))) not in allowed[kind] and n not in allowed[kind]]
-    # 比較級與趨勢：句子裡提到的商品必須真的是清單內最高、真的在成長／下滑
-    claims = []
-    pool = cards or []
-    for sent in re.split(r"(?<=[。！？!?\n；;])", text):
-        ids = [a for a in _PLACEHOLDER.findall(sent) if a in seen]
-        if _SUPERLATIVE.search(sent):
-            key = "sales_28d" if "28" in sent else "sales_7d"
-            vals = [((c.get("evidence") or {}).get("popularity") or {}).get(key) for c in pool]
-            top = max([v for v in vals if v is not None], default=None)
-            for a in ids:
-                v = ((seen[a].get("evidence") or {}).get("popularity") or {}).get(key)
-                if top is None or v is None or v < top:
-                    claims.append(f"superlative:{a}")
-        for pat, ok_ in ((_TREND_UP, lambda t: t > 1), (_TREND_DOWN, lambda t: t < 1)):
-            if pat.search(sent):
-                for a in ids:
-                    t = ((seen[a].get("evidence") or {}).get("popularity") or {}).get("trend_7d_vs_prev")
-                    if t is None or not ok_(t):
-                        claims.append(f"trend:{a}")
-    style = [] if allow_style else sorted(set(_STYLE_CLAIM.findall(_PLACEHOLDER.sub("", text))))
-    # 商品名稱只能由程式渲染（[[item:編號]]），文字裡直接寫名稱就沒辦法保證對應到哪件
-    plain = _PLACEHOLDER.sub("", text).lower()
-    names = sorted({it["name"] for it in seen.values() if len(it.get("name") or "") >= 4
-                    and it["name"].lower() in plain})
-    c = {"hallucinated_ids": [a for a in _PLACEHOLDER.findall(text) if a not in seen],
-         "bare_ids": _BARE_ID.findall(_PLACEHOLDER.sub("", text)),
-         # 商品價格只能出現在商品卡上；重述使用者自己給的預算可以
-         "price_in_text": [m for m in _PRICE_TEXT.findall(text)
-                           if budget is None or float(re.search(r"\d+(?:\.\d+)?", m).group()) != float(budget)],
-         "unsupported_numbers": bad,
-         "unsupported_claims": claims,
-         "name_in_text": names,
-         "style_without_description": style}
-    c["ok"] = not any(c.values())
-    return c
-
-
-def strip_violations(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False,
-                     budget: float | None = None) -> str:
-    """重寫後還是沒過：刪掉有違規內容的句子，只留乾淨的（D15）。"""
-    parts = re.split(r"(?<=[。！？!?\n])", text)
-    return "".join(p for p in parts if check(p, seen, cards, allow_style, budget)["ok"]).strip()
-
-
-def autofix(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False) -> str:
-    """不用 LLM 重寫就能修的違規，程式直接修（省一次 LLM 呼叫，約 2–4 秒）：
-
-    - 直接寫出的商品名稱 → 換成 [[item:編號]]（同名有好幾件時，取清單裡排最前面的）
-    - 沒有描述卻講版型、材質 → 刪掉那一句
-    編造的編號、數字、比較級是事實錯誤，留給 LLM 重寫。
-    """
-    order = {c["article_id"]: i for i, c in enumerate(cards or [])}
-    by_name: dict[str, str] = {}
-    for aid, it in sorted(seen.items(), key=lambda kv: order.get(kv[0], 10 ** 6)):
-        name = it.get("name") or ""
-        if len(name) >= 4:
-            by_name.setdefault(name.lower(), aid)
-    for name in sorted(by_name, key=len, reverse=True):          # 長的先換，避免短名稱吃掉長名稱的一部分
-        aid = by_name[name]
-        # 前後的「」也一起換掉，渲染時會再加上
-        text = re.sub(r"「?\s*" + re.escape(name) + r"\s*」?(?!\]\])", f"[[item:{aid}]]", text, flags=re.I)
-    text = re.sub(r"(\[\[item:\d{10}\]\])\s*\[\d+\]", r"\1", text)   # 「名稱」[3] → 去掉 LLM 自己寫的編號
-    if not allow_style:
-        parts = re.split(r"(?<=[。！？!?\n])", text)
-        text = "".join(p for p in parts if not _STYLE_CLAIM.search(_PLACEHOLDER.sub("", p)))
-    return text.strip()
-
-
-def render(text: str, seen: dict, cards: list[dict]) -> tuple[str, list[dict]]:
-    """把 [[item:ID]] 換成名稱與卡片編號，最後附上所有商品卡。回傳 (給人看的文字, 卡片)。"""
-    cards = list(cards)
-
-    def sub(m):
-        aid = m.group(1)
-        if aid not in seen:
-            return ""
-        if all(c["article_id"] != aid for c in cards):
-            cards.append(seen[aid])
-        n = next(i for i, c in enumerate(cards, 1) if c["article_id"] == aid)
-        return f"「{seen[aid]['name']}」[{n}]"
-
-    body = _PLACEHOLDER.sub(sub, text)
-    body = _BARE_ID.sub(lambda m: f"「{seen[m.group(0)]['name']}」" if m.group(0) in seen else "", body)
-    body = re.sub(r"[ \t]+\n", "\n", body).strip()
-    if cards:
-        lines = []
-        for n, it in enumerate(cards, 1):
-            price = f"約 €{it['approx_price']:.2f}" if it.get("approx_price") else "價格不明"
-            lines.append(f"[{n}] {it['name']}｜{it['product_type']}・{it['colour']}｜"
-                         f"{it['index_group']}｜{price}\n    理由：{it.get('reason') or '—'}　#{it['article_id']}")
-        body += "\n\n" + "\n".join(lines)
-        body += "\n\n（價格為資料推估的約略值，幣別推測為歐元。）"
-    return body, cards
-
 
 # ═══════════════════════════ 對話 ═══════════════════════════
 
@@ -1087,6 +920,7 @@ class Agent:
     def reply(self, user_text: str, result_for_llm: dict, cards: list[dict] | None = None) -> tuple[str, dict, bool]:
         allow_style = result_for_llm.get("action") == "get_item_details"     # 只有查細節時手上有描述
         budget = (self.state.slots["price_max"] or {}).get("amount")
+        bands = self.state.slots["price_band"]
         content = [{"type": "text", "text": self.state_text()}, {"type": "text", "text": user_text},
                    {"type": "text", "text": "【系統執行結果】\n" + json.dumps(result_for_llm, ensure_ascii=False,
                                                                        default=str)}]
@@ -1095,10 +929,10 @@ class Agent:
         text = _text(resp)
         if resp.stop_reason == "refusal":
             text = "抱歉，這個問題我沒辦法回答。可以換個方式描述你想找的商品嗎？"
-        self._first_violations = {k: v for k, v in check(text, self.seen, cards, allow_style, budget).items()
+        self._first_violations = {k: v for k, v in check(text, self.seen, cards, allow_style, budget, bands).items()
                                   if v and k != "ok"}
         text = autofix(text, self.seen, cards, allow_style)
-        checks = check(text, self.seen, cards, allow_style, budget)
+        checks = check(text, self.seen, cards, allow_style, budget, bands)
         retried = False
         if not checks["ok"]:                     # B11／D15：重寫一次，還是不過就刪句子
             retried = True
@@ -1107,11 +941,11 @@ class Agent:
                             + json.dumps({k: v for k, v in checks.items() if v and k != "ok"}, ensure_ascii=False)
                             + "。請重寫：商品只能寫 [[item:編號]]（編號必須來自結果），不要寫商品名稱、價格、編號數字；"
                               "數字照抄 evidence；「最好賣」只能用在 list_facts 那件；成長／下滑要對得上 trend；"
-                              "沒有商品描述時不要講版型、材質、舒不舒服。"}]
+                              "平價／中價／高價要對得上該件的 price_band；沒有商品描述時不要講版型、材質、舒不舒服。"}]
             text = autofix(_text(self._call(REPLY_SYSTEM, msgs, think=THINK_REPLY)), self.seen, cards, allow_style)
-            if not check(text, self.seen, cards, allow_style, budget)["ok"]:
-                text = strip_violations(text, self.seen, cards, allow_style, budget)
-        return text, check(text, self.seen, cards, allow_style, budget), retried
+            if not check(text, self.seen, cards, allow_style, budget, bands)["ok"]:
+                text = strip_violations(text, self.seen, cards, allow_style, budget, bands)
+        return text, check(text, self.seen, cards, allow_style, budget, bands), retried
 
     def turn(self, user_text: str) -> dict:
         t0 = time.perf_counter()
@@ -1257,7 +1091,8 @@ def eval_routing(path: Path, client, limit: int | None = None, effort: str = EFF
         rows.append({"id": c["id"], "text": c["text"], "want": c["route"], "got": route, "hit": hit,
                      "intent": r["extraction"]["intent"], "ops": r["extraction"].get("operations"),
                      "want_c": sorted(want), "got_c": sorted(got), "query": r["request"]["query_en"],
-                     "ms": r["ms"], "cost": r["cost_usd"], "checks_ok": r["checks"]["ok"]})
+                     "ms": r["ms"], "cost": r["cost_usd"], "checks_ok": r["checks"]["ok"],
+                     "first_pass": r["checks"]["first_pass"]})
         print(f"{'✓' if hit else '✗'} {c['id']:>3} {route:<16} {c['text']}")
     prec = tp / (tp + fp) if tp + fp else 1.0
     recl = tp / (tp + fn) if tp + fn else 1.0
@@ -1266,6 +1101,8 @@ def eval_routing(path: Path, client, limit: int | None = None, effort: str = EFF
     summary = {"n": len(rows), "routing_acc": round(ok / len(rows), 3), "slot_precision": round(prec, 3),
                "slot_recall": round(recl, 3), "slot_f1": round(f1, 3),
                "p95_ms": ms[min(len(ms) - 1, int(0.95 * len(ms)))],
+               "hallucination_rate": round(hallucination_rate([r["first_pass"] for r in rows]), 3),
+               "final_check_failed": sum(not r["checks_ok"] for r in rows),
                "cost_usd": round(sum(r["cost"] for r in rows), 4), "model": MODEL, "effort": effort}
     out = OUT_DIR / f"routing_{path.stem}_{time.strftime('%Y%m%d_%H%M%S')}.json"
     out.write_text(json.dumps({"summary": summary, "rows": rows}, ensure_ascii=False, indent=1, default=str))
@@ -1314,14 +1151,15 @@ def run_bdd(path: Path, client, effort: str = EFFORT, repeats: int = 3, only: st
     cases = [c for c in json.loads(path.read_text()) if not only or c["id"] == only]
     member = _known_customer()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    report, passed = [], 0
+    report, passed, drafts = [], 0, []
     for c in cases:
         runs = []
         for _ in range(repeats):
             a = Agent(member if c["customer"] == "member" else None, client, effort=effort)
             for u in c["given_turns"]:
-                a.turn(u)
+                drafts.append(a.turn(u)["checks"]["first_pass"])
             r = a.turn(c["when"])
+            drafts.append(r["checks"]["first_pass"])
             runs.append({"fails": _assert(r, c["then"]), "reply": r["raw"], "action": r["action"],
                          "extraction": r["extraction"], "slots": r["slots"], "ms": r["ms"]})
         ok = all(not x["fails"] for x in runs)
@@ -1331,7 +1169,8 @@ def run_bdd(path: Path, client, effort: str = EFFORT, repeats: int = 3, only: st
         report.append({**c, "pass": ok, "runs": runs})
     out = OUT_DIR / f"bdd_{time.strftime('%Y%m%d_%H%M%S')}.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
-    print(f"\n{passed}/{len(cases)} 條通過（每條 {repeats} 次都過才算）。明細：{out}")
+    print(f"\n{passed}/{len(cases)} 條通過（每條 {repeats} 次都過才算）。"
+          f"幻覺率（第一稿有事實錯誤）{hallucination_rate(drafts):.1%}，共 {len(drafts)} 則回覆。明細：{out}")
 
 
 def run_scenarios(path: Path, client, effort: str = EFFORT) -> None:
@@ -1340,13 +1179,14 @@ def run_scenarios(path: Path, client, effort: str = EFFORT) -> None:
     member = _known_customer()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"scenarios_{time.strftime('%Y%m%d_%H%M%S')}.md"
-    md, bad = [], 0
+    md, bad, drafts = [], 0, []
     for s in scen:
         a = Agent(member if s["customer"] == "member" else None, client, effort=effort)
         md.append(f"## {s['id']} {s['title']}\n\n使用者：{s['customer']}　看什麼：{s['expect']}\n")
         for u in s["turns"]:
             r = a.turn(u)
             bad += not r["checks"]["ok"]
+            drafts.append(r["checks"]["first_pass"])
             md.append(f"**使用者**：{u}\n\n"
                       f"抽取：`{json.dumps({k: r['extraction'][k] for k in ('intent', 'operations')}, ensure_ascii=False)}`\n\n"
                       f"動作：{r['action']} {r['detail'] or ''}　改動：{r['changed']}"
@@ -1356,7 +1196,8 @@ def run_scenarios(path: Path, client, effort: str = EFFORT) -> None:
                       f"追問 {r['followups']}・檢核 {'OK' if r['checks']['ok'] else r['checks']}</sub>\n")
         print(f"完成 {s['id']} {s['title']}")
     out.write_text("\n".join(md))
-    print(f"逐字稿：{out}　事實檢核未過的發言：{bad}")
+    print(f"逐字稿：{out}　事實檢核未過的發言：{bad}　"
+          f"幻覺率（第一稿有事實錯誤）{hallucination_rate(drafts):.1%}，共 {len(drafts)} 則")
 
 
 # ═══════════════════════════ 自我檢查（不呼叫 LLM）═══════════════════════════

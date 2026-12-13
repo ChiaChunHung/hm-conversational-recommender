@@ -1,417 +1,258 @@
 """
-事實檢核器（原型）：回覆送到使用者面前之前，確認裡面的商品、價格、名次都來自工具回傳。
-提案 §2.2.1 的「事實檢核器」、附錄 B 的「事實檢核規則」、風險表第 7 條。
+事實檢核器：LLM 寫的回覆送到使用者面前之前，確認裡面提到的商品、數字、說法都有出處。
+提案 §2.2.1 的「事實檢核器」、附錄 B 的「事實檢核規則」、風險表第 7 條（幻覺率）。
 
-    python fact_checker.py demo            用假資料跑一次完整流程，印出每一步
-    python fact_checker_checks.py          跑全部檢查（不需要資料、不需要 API 金鑰）
+    from fact_checker import check, autofix, strip_violations, render
+    python fact_checker_checks.py        自動檢查（不需要資料、不需要 API 金鑰）
 
-    import fact_checker as fc
-    ledger = fc.Ledger()
-    ledger.call("recommend", recommend.recommend, customer_id=cid, constraints=c)
-    reply = fc.respond(generate, ledger)   # generate(feedback) -> 草稿；見 respond()
-    reply.text                             # 通過檢核（或兜底）的回覆
+只管「檢核與渲染」：不呼叫 LLM、不碰對話狀態，所以可以單獨測。agent.py 的回覆那一步（⑤）這樣用：
 
+    LLM 寫草稿 → autofix（程式能修的先修）→ check → 沒過就請 LLM 重寫一次
+    → 還是沒過就 strip_violations（刪掉違規的句子）→ render（[[item:編號]] 換成名稱、附商品卡）
 
-【狀態：原型】
-
-W9 的 Agent 還沒做，這裡先照提案的規則把邏輯做出來，用假的工具回傳測試。
-跟 Agent 有關、之後可能要改的地方都標了「接 Agent 時」。這個檔案不 import 專案的
-其他模組，所以沒有資料也能跑。
+商品卡由程式從引擎結果產生，不經過 LLM，所以就算句子被刪光，使用者看到的商品與價格還是對的。
 
 
-【三個元件】
+【輸入】
 
-    Ledger     證據帳本。記下這段對話裡所有工具回傳過的商品與欄位，跨輪累積
-               （附錄 B：「本輪或前幾輪的回傳」都算數）
-    check()    檢核一份草稿，回傳違規清單；清單是空的就是通過
-    respond()  產生草稿 → 檢核 → 帶著違規清單重寫（最多 MAX_RETRIES 次）
-               → 還是不過就用工具結果套模板兜底，保證送出去的一定沒有捏造
+    seen    整段對話裡引擎回傳過的商品 {article_id: 商品}。商品有 name、approx_price、price_band
+            與 evidence（agent.py 的 Contract D：segment、repurchase、copurchase、popularity…）
+    cards   這一輪的商品卡（清單順序）
+    budget  使用者給的預算（歐元）；bands  使用者要求的價格帶（low / mid / high）
 
-
-【草稿格式：建議結構化】
-
-    {"text": "開場白、追問", "items": [{"article_id": "0706016001", "reason": "選填"}]}
-
-商品名稱、價格、價格帶由 render() 從帳本填進模板，LLM 不自己寫，所以這幾個欄位
-從設計上就不會錯；reason 不填就用工具給的推薦理由。也接受純字串草稿（LLM 整段自由寫），
-但那樣只能靠掃文字，抓得到的比較少（見下面「不檢核什麼」）。
+LLM 的文字只能用 [[item:編號]] 指商品；名稱、價格由 render() 從 seen 填，LLM 不自己寫。
 
 
-【檢核什麼】
+【check() 檢核什麼】（回傳 dict 的鍵，全部是空的才放行）
 
-    1. unknown_item   items 的 article_id 不在帳本裡
-    2. unknown_id     文字裡出現的商品編號（9–10 位數字）不在帳本裡
-    3. price          文字裡的歐元金額不等於帳本裡任何一件商品的價格，也不是使用者說的預算
-    4. rank / days    「第 N 名」「近 N 天」「N 天前」的數字沒有出現在工具回傳的理由或欄位裡
-    5. band           平價／中價／高價對不上
+    hallucinated_ids           [[item:編號]] 的編號沒被引擎回傳過
+    bare_ids                   直接寫商品編號（10 位，或少了開頭 0 的 9 位）
+    price_in_text              寫了金額。價格只能出現在商品卡；複述使用者的預算可以
+    unsupported_numbers        名次、天數、銷量、百分比、次數、件數對不上 evidence。
+                               句子裡有 [[item:編號]] 時只能用那幾件的證據（不能把 A 的名次講成 B 的）
+    unsupported_claims         「最好賣」不是清單裡真的最高、「成長／下滑」對不上趨勢
+    wrong_band                 平價／中價／高價對不上商品的價格帶。沒提到商品的句子，可以是清單裡
+                               任一件的價格帶或使用者要求的價格帶
+    name_in_text               直接寫商品名稱（autofix 會換成 [[item:編號]]）
+    style_without_description  沒有商品描述卻講版型、材質（只有查細節時手上有描述，allow_style）
 
-items 裡 LLM 自己寫的 reason 只能用「那一件商品自己的」證據（較嚴）：價格只能是那件的價格，
-名次只能是那件理由裡的名次。text 用整本帳本（較寬），因為開場白可能同時提到好幾件。
+描述性的說法（「適合戶外婚禮」）不是數字、對不上欄位，不在這裡檢核，交給評估階段的
+LLM-as-judge（提案 §2.2.4）。
 
 
-【不檢核什麼】
+【沿革】
 
-- 描述性的說法（「適合戶外婚禮」「不會太正式」）。這類不是數字、對不上欄位，交給評估階段的
-  LLM-as-judge（提案 §2.2.4）。
-- 純字串草稿裡的商品名稱。名稱是英文（prod_name），回覆是中文，LLM 常會翻譯或簡寫，
-  比對很容易誤判。這是建議用結構化草稿的主要原因。
-- text 裡的價格是「帳本裡任何一件」的價格就放行，不檢查是不是放在對的那件商品旁邊。
-  結構化草稿的價格由 render() 填，不受影響；純字串草稿才有這個漏洞。
+原本有兩份：agent.py 內建一份（在用），另一份是獨立的原型（Ledger、respond，沒接上 agent）。
+2026-12 合成這一份：以 agent.py 的為主，因為它擋得更多（銷量、比較級、趨勢、款式說法，而且價格
+只准出現在商品卡）；從原型補進三項：價格帶用語（wrong_band）、少了開頭 0 的編號、幻覺率統計
+（hallucination_rate）。原型的「重寫兩次後改用模板」沒有採用：刪掉違規句子就夠，對話不會中斷，
+少一次 LLM 呼叫也比較快。
 """
 
 from __future__ import annotations
 
-import json
-import math
 import re
-import sys
-from dataclasses import dataclass, field
-from typing import Any, Callable
 
-# ═══════════════════════════ 規則參數 ═══════════════════════════
-
-MAX_RETRIES = 2          # 檢核不過時最多重寫幾次，之後兜底（提案只說「整段重新生成」，上限是這裡定的）
-PRICE_TOL = 0.01         # 帶小數的金額要跟工具價格差不到 1 分
-ALLOW_ROUNDED = True     # 整數金額等於工具價格四捨五入也算通過：24.99 寫成「25 歐」可以，「24 歐」不行
-FALLBACK_N = 5           # 兜底模板列幾件
-
-# 價格帶的中文說法（簡繁都收）。filters.py 的 price_band 只有這三段
-BAND_WORDS = {
-    "low": ("平價", "平价"),
-    "mid": ("中價", "中价"),
-    "high": ("高價", "高价"),
+_PLACEHOLDER = re.compile(r"\[\[item:\s*(\d{10})\s*\]\]")
+# 商品編號：10 位、開頭是 0；LLM 偶爾會把開頭的 0 吃掉，寫成 9 位
+_BARE_ID = re.compile(r"(?<![\d.,])(?:0\d{9}|[1-9]\d{8})(?![\d.,])")
+_PRICE_TEXT = re.compile(r"(?:€|\$|NT\$?)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:元|塊|歐元|美元|克朗|€|USD|EUR|SEK|kr)\b",
+                         re.I)
+# 回覆裡可能引用的數字事實，以及它在 evidence 裡的出處（Contract D）
+_FACTS = {
+    "rank": re.compile(r"第\s*(\d+)\s*名"),
+    "days_ago": re.compile(r"(\d+)\s*天前"),
+    "window": re.compile(r"近\s*(\d+)\s*天"),
+    "sales": re.compile(r"(?:賣出|售出|賣了|銷量)\D{0,3}(\d+)"),
+    "percent": re.compile(r"(\d+(?:\.\d+)?)\s*[%％]"),
+    "times": re.compile(r"(\d+)\s*次"),
+    "count": re.compile(r"(?<!第)(?<![\d.])(\d+)\s*件"),     # 「找到 13 件」「增加到 6 件」；「第 3 件」是編號，不算
 }
 
-ID_RE = re.compile(r"(?<![\d.])\d{9,10}(?![\d.])")
-PRICE_RE = re.compile(
-    r"(?:€|EUR\s?)\s?(\d+(?:\.\d+)?)"                      # €24.99、EUR 25
-    r"|(\d+(?:\.\d+)?)\s?(?:€|歐元|欧元|歐|欧|EUR|euros?)",   # 24.99 歐元、30 欧
-    re.IGNORECASE)
-RANK_RE = re.compile(r"第\s?(\d+)\s?名")
-RECENT_RE = re.compile(r"近\s?(\d+)\s?天")
-AGO_RE = re.compile(r"(\d+)\s?天前")
-BAND_RE = re.compile("|".join(w for ws in BAND_WORDS.values() for w in ws))
-WORD_BAND = {w: b for b, ws in BAND_WORDS.items() for w in ws}
 
-# get_item_details 有 sales_7d / sales_28d，回傳過這兩欄就允許說「近 7 天」「近 28 天」
-SALES_FIELD_DAYS = {"sales_7d": 7, "sales_28d": 28}
+def facts(ev: dict | None) -> dict[str, set[str]]:
+    """一件商品的 evidence 能支持哪些數字。"""
+    f = {k: set() for k in _FACTS}
+    ev = ev or {}
+    if ev.get("segment"):
+        f["rank"].add(str(ev["segment"]["rank"]))
+        f["window"].add(str(ev["segment"]["window_days"]))
+    if ev.get("repurchase"):
+        f["days_ago"].add(str(ev["repurchase"]["days_since_bought"]))
+        f["times"].add(str(ev["repurchase"]["purchase_days_12w"]))
+    for a in (ev.get("copurchase") or {}).get("with", []):
+        f["times"].add(str(a["times"]))
+    pop = ev.get("popularity") or {}
+    for k, w in (("sales_7d", "7"), ("sales_28d", "28"), ("sales_prev7d", "7")):
+        if pop.get(k) is not None:
+            f["sales"].add(str(pop[k]))
+            f["count"].add(str(pop[k]))
+            f["window"].add(w)
+    pd_ = ev.get("padding") or {}
+    if pd_.get("rank") is not None:
+        f["rank"].add(str(pd_["rank"]))
+        f["window"].add("14")
+    for v in (ev.get("history_match") or {}).values():
+        if v is not None:
+            f["percent"].add(str(round(100 * v)))
+    return f
 
 
-# ═══════════════════════════ 證據帳本 ═══════════════════════════
+def _merge(fs: list[dict[str, set[str]]]) -> dict[str, set[str]]:
+    return {k: set().union(*(f[k] for f in fs)) if fs else set() for k in _FACTS}
 
-@dataclass
-class Ledger:
-    """一段對話的證據帳本。每段對話一本，不要跨顧客共用。
 
-    items    article_id → 合併後的欄位。同一件被不同工具回傳過，欄位合併；
-             推薦理由另外累積在 "_reasons"（同一件在不同輪可能有不同理由）
-    calls    每次工具呼叫：第幾輪、哪個工具、參數、回傳了哪些 article_id（依原順序）
-    budgets  使用者給過的 price_max（從工具參數的 constraints 收集），回覆裡複述預算是合法的
+# 價格帶的說法，對應 filters.py 的 price_band
+_BAND_WORDS = {"low": ("平價",), "mid": ("中價",), "high": ("高價",)}
+_BAND = re.compile("|".join(w for ws in _BAND_WORDS.values() for w in ws))
+_WORD_BAND = {w: b for b, ws in _BAND_WORDS.items() for w in ws}
+
+_SUPERLATIVE = re.compile(r"最好賣|最熱門|最暢銷|賣最好|賣得最好|銷量最高|最受歡迎|最多人買")
+_TREND_UP = re.compile(r"成長|上升|往上|增加|升溫")
+_TREND_DOWN = re.compile(r"下滑|下降|減少|降溫")
+# 款式、材質的說法。清單類結果只給 LLM 名稱與證據、沒有商品描述，講這些一定是猜的（多半從名稱猜）
+_STYLE_CLAIM = re.compile(r"修身|寬鬆|合身|顯瘦|版型|剪裁|垂墜|彈性|材質|布料|面料|舒適|保暖|透氣|輕薄|厚實|柔軟")
+
+
+def check(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False,
+          budget: float | None = None, bands: list[str] | None = None) -> dict:
+    """事實檢核（B11）：回傳違規清單，ok=True 代表可以放行。
+
+    數字必須出自 evidence。句子裡有 [[item:編號]] 時，只能用**那幾件**的證據
+    （不能把 A 的排名講成 B 的）；沒提到商品的句子，可以用任何一件的證據。
     """
-    items: dict[str, dict] = field(default_factory=dict)
-    calls: list[dict] = field(default_factory=list)
-    budgets: set[float] = field(default_factory=set)
-    requested_bands: set[str] = field(default_factory=set)
-    turn: int = 0
-
-    def new_turn(self) -> None:
-        """使用者每說一句話呼叫一次。目前只用來標記，證據跨輪都有效。"""
-        self.turn += 1
-
-    def call(self, tool: str, fn: Callable[..., Any], **kwargs) -> Any:
-        """呼叫工具並記帳。接 Agent 時：Agent 的工具分派統一走這裡，就不會漏記。"""
-        return self.record(tool, kwargs, fn(**kwargs))
-
-    def record(self, tool: str, args: dict, result: Any) -> Any:
-        """記下一次工具呼叫的結果，原樣回傳 result。
-
-        認得的格式：recommend 的 {"items": [...], "meta": {...}}，以及另外三個工具的
-        list[dict]。get_item_details 的 other_colours 也一併記帳（那些顏色的價格是工具給的）。
-        """
-        rows = result.get("items", []) if isinstance(result, dict) else (result or [])
-        ids = []
-        for r in rows:
-            self._add(r)
-            ids.append(r["article_id"])
-            for sib in r.get("other_colours") or []:
-                self._add(sib)
-        self._collect_constraints(args.get("constraints"))
-        if isinstance(result, dict):
-            self._collect_constraints(result.get("meta", {}).get("constraints"))
-        self.calls.append({"turn": self.turn, "tool": tool, "args": args, "ids": ids})
-        return result
-
-    def _add(self, r: dict) -> None:
-        aid = _norm_id(r["article_id"])
-        cur = self.items.setdefault(aid, {"article_id": aid, "_reasons": []})
-        for key, v in r.items():
-            if key in ("article_id", "other_colours", "reason") or v is None:
-                continue
-            cur[key] = v
-        if r.get("reason") and r["reason"] not in cur["_reasons"]:
-            cur["_reasons"].append(r["reason"])
-
-    def _collect_constraints(self, c: dict | None) -> None:
-        if not c:
-            return
-        if c.get("price_max") is not None:
-            self.budgets.add(float(c["price_max"]))
-        bands = c.get("price_band")
-        if bands:
-            self.requested_bands.update([bands] if isinstance(bands, str) else bands)
-
-    def __contains__(self, article_id: str) -> bool:
-        return _norm_id(article_id) in self.items
-
-    def get(self, article_id: str) -> dict | None:
-        return self.items.get(_norm_id(article_id))
-
-    def evidence(self, article_id: str | None = None) -> "Evidence":
-        """整本帳本的證據（article_id=None），或只屬於某一件商品的證據。"""
-        pool = [self.items[_norm_id(article_id)]] if article_id else list(self.items.values())
-        ev = Evidence(prices=set(self.budgets), bands=set(self.requested_bands))
-        for it in pool:
-            if it.get("approx_price") is not None:
-                ev.prices.add(float(it["approx_price"]))
-            if it.get("price_band"):
-                ev.bands.add(it["price_band"])
-            for reason in it["_reasons"]:
-                ev.ranks.update(int(n) for n in RANK_RE.findall(reason))
-                ev.recent_days.update(int(n) for n in RECENT_RE.findall(reason))
-                ev.ago_days.update(int(n) for n in AGO_RE.findall(reason))
-            for f, d in SALES_FIELD_DAYS.items():
-                if f in it:
-                    ev.recent_days.add(d)
-        return ev
+    everything = _merge([facts(it.get("evidence")) for it in seen.values()])
+    small = {str(n) for n in range(1, 4)} | ({str(len(cards))} if cards else set())   # 「挑 3 件」「這 12 件」
+    everything["count"] |= small
+    bad = []
+    for sent in re.split(r"(?<=[。！？!?\n；;])", text):
+        ids = [a for a in _PLACEHOLDER.findall(sent) if a in seen]
+        allowed = _merge([facts(seen[a].get("evidence")) for a in ids]) if ids else everything
+        if ids:
+            allowed["count"] |= small
+        plain = _PLACEHOLDER.sub("", sent)
+        for kind, pat in _FACTS.items():
+            bad += [f"{kind}:{n}" for n in pat.findall(plain)
+                    if str(round(float(n))) not in allowed[kind] and n not in allowed[kind]]
+    # 比較級與趨勢：句子裡提到的商品必須真的是清單內最高、真的在成長／下滑
+    claims = []
+    pool = cards or []
+    for sent in re.split(r"(?<=[。！？!?\n；;])", text):
+        ids = [a for a in _PLACEHOLDER.findall(sent) if a in seen]
+        if _SUPERLATIVE.search(sent):
+            key = "sales_28d" if "28" in sent else "sales_7d"
+            vals = [((c.get("evidence") or {}).get("popularity") or {}).get(key) for c in pool]
+            top = max([v for v in vals if v is not None], default=None)
+            for a in ids:
+                v = ((seen[a].get("evidence") or {}).get("popularity") or {}).get(key)
+                if top is None or v is None or v < top:
+                    claims.append(f"superlative:{a}")
+        for pat, ok_ in ((_TREND_UP, lambda t: t > 1), (_TREND_DOWN, lambda t: t < 1)):
+            if pat.search(sent):
+                for a in ids:
+                    t = ((seen[a].get("evidence") or {}).get("popularity") or {}).get("trend_7d_vs_prev")
+                    if t is None or not ok_(t):
+                        claims.append(f"trend:{a}")
+    # 價格帶：提到商品的句子只能用那幾件的價格帶；沒提到商品的句子，可以是清單裡任一件或使用者要求的
+    wrong_band = []
+    list_bands = {c.get("price_band") for c in (cards or seen.values())} | set(bands or [])
+    for sent in re.split(r"(?<=[。！？!?\n；;])", text):
+        ids = [a for a in _PLACEHOLDER.findall(sent) if a in seen]
+        ok_bands = {seen[a].get("price_band") for a in ids} if ids else list_bands
+        wrong_band += [w for w in _BAND.findall(_PLACEHOLDER.sub("", sent)) if _WORD_BAND[w] not in ok_bands]
+    style = [] if allow_style else sorted(set(_STYLE_CLAIM.findall(_PLACEHOLDER.sub("", text))))
+    # 商品名稱只能由程式渲染（[[item:編號]]），文字裡直接寫名稱就沒辦法保證對應到哪件
+    plain = _PLACEHOLDER.sub("", text).lower()
+    names = sorted({it["name"] for it in seen.values() if len(it.get("name") or "") >= 4
+                    and it["name"].lower() in plain})
+    c = {"hallucinated_ids": [a for a in _PLACEHOLDER.findall(text) if a not in seen],
+         "bare_ids": _BARE_ID.findall(_PLACEHOLDER.sub("", text)),
+         # 商品價格只能出現在商品卡上；重述使用者自己給的預算可以
+         "price_in_text": [m for m in _PRICE_TEXT.findall(text)
+                           if budget is None or float(re.search(r"\d+(?:\.\d+)?", m).group()) != float(budget)],
+         "unsupported_numbers": bad,
+         "unsupported_claims": claims,
+         "wrong_band": wrong_band,
+         "name_in_text": names,
+         "style_without_description": style}
+    c["ok"] = not any(c.values())
+    return c
 
 
-@dataclass
-class Evidence:
-    prices: set[float] = field(default_factory=set)
-    bands: set[str] = field(default_factory=set)
-    ranks: set[int] = field(default_factory=set)
-    recent_days: set[int] = field(default_factory=set)
-    ago_days: set[int] = field(default_factory=set)
+def strip_violations(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False,
+                     budget: float | None = None, bands: list[str] | None = None) -> str:
+    """重寫後還是沒過：刪掉有違規內容的句子，只留乾淨的（D15）。"""
+    parts = re.split(r"(?<=[。！？!?\n])", text)
+    return "".join(p for p in parts if check(p, seen, cards, allow_style, budget, bands)["ok"]).strip()
 
 
-def _norm_id(x: Any) -> str:
-    """商品編號一律 10 位、補前導零（README：被當成整數時前導零會消失）。"""
-    return str(x).strip().zfill(10)
+def autofix(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False) -> str:
+    """不用 LLM 重寫就能修的違規，程式直接修（省一次 LLM 呼叫，約 2–4 秒）：
 
-
-# ═══════════════════════════ 檢核 ═══════════════════════════
-
-@dataclass
-class Violation:
-    kind: str       # unknown_item / unknown_id / price / rank / days / band / format
-    where: str      # "text" 或 "items[0].reason"
-    detail: str
-
-    def __str__(self) -> str:
-        return f"[{self.kind}] {self.where}：{self.detail}"
-
-
-def normalize_draft(draft: Any) -> dict:
-    """接受 dict、JSON 字串或純文字，統一成 {"text": str, "items": list}。"""
-    if isinstance(draft, str):
-        s = draft.strip()
-        if s.startswith("{"):
-            try:
-                draft = json.loads(s)
-            except json.JSONDecodeError:
-                return {"text": draft, "items": []}
-        else:
-            return {"text": draft, "items": []}
-    if not isinstance(draft, dict):
-        raise TypeError(f"草稿要是 dict 或字串，收到 {type(draft).__name__}")
-    return {"text": draft.get("text") or "", "items": list(draft.get("items") or [])}
-
-
-def check(draft: Any, ledger: Ledger) -> list[Violation]:
-    """檢核一份草稿。回傳違規清單，空清單 = 通過。"""
-    d = normalize_draft(draft)
-    out: list[Violation] = []
-    out += _check_text(d["text"], "text", ledger, ledger.evidence())
-    for i, it in enumerate(d["items"]):
-        where = f"items[{i}]"
-        if not isinstance(it, dict) or "article_id" not in it:
-            out.append(Violation("format", where, "每件商品要是含 article_id 的物件"))
-            continue
-        if it["article_id"] not in ledger:
-            out.append(Violation("unknown_item", where,
-                                 f"{it['article_id']} 沒有被任何工具回傳過，不能推薦"))
-            continue
-        if it.get("reason"):
-            out += _check_text(it["reason"], f"{where}.reason", ledger,
-                               ledger.evidence(it["article_id"]))
-    return out
-
-
-def _check_text(s: str, where: str, ledger: Ledger, ev: Evidence) -> list[Violation]:
-    out = []
-    for m in ID_RE.finditer(s):
-        if m.group() not in ledger:
-            out.append(Violation("unknown_id", where, f"商品編號 {m.group()} 沒有被工具回傳過"))
-    for m in PRICE_RE.finditer(s):
-        p = float(m.group(1) or m.group(2))
-        if not _price_ok(p, ev.prices):
-            out.append(Violation("price", where,
-                                 f"金額 {m.group().strip()} 對不上工具回傳的價格或使用者的預算"))
-    for regex, pool, kind, label in (
-            (RANK_RE, ev.ranks, "rank", "名次"),
-            (RECENT_RE, ev.recent_days, "days", "「近 N 天」"),
-            (AGO_RE, ev.ago_days, "days", "「N 天前」")):
-        for m in regex.finditer(s):
-            if int(m.group(1)) not in pool:
-                out.append(Violation(kind, where, f"{label}「{m.group()}」不在工具回傳的理由或欄位裡"))
-    for m in BAND_RE.finditer(s):
-        if WORD_BAND[m.group()] not in ev.bands:
-            out.append(Violation("band", where, f"「{m.group()}」跟工具回傳的價格帶對不上"))
-    return out
-
-
-def _price_ok(p: float, prices: set[float]) -> bool:
-    for x in prices:
-        if abs(p - x) <= PRICE_TOL:
-            return True
-        if ALLOW_ROUNDED and p == int(p) and math.floor(x + 0.5) == p:
-            return True
-    return False
-
-
-# ═══════════════════════════ 輸出 ═══════════════════════════
-
-def format_price(v: float | None) -> str:
-    """跟 query_tools._price 同一種寫法，兩邊顯示一致。"""
-    return f"約 €{v:.2f}" if v is not None else "價格未知"
-
-
-def render(draft: Any, ledger: Ledger) -> str:
-    """把通過檢核的結構化草稿排成要給使用者看的文字。商品欄位一律從帳本拿。
-
-    接 Agent 時：如果介面（Streamlit）要畫卡片，改成回傳 dict 清單而不是字串。
+    - 直接寫出的商品名稱 → 換成 [[item:編號]]（同名有好幾件時，取清單裡排最前面的）
+    - 沒有描述卻講版型、材質 → 刪掉那一句
+    編造的編號、數字、比較級是事實錯誤，留給 LLM 重寫。
     """
-    d = normalize_draft(draft)
-    lines = [d["text"].strip()] if d["text"].strip() else []
-    for n, it in enumerate(d["items"], 1):
-        a = ledger.get(it["article_id"])
-        band = BAND_WORDS.get(a.get("price_band"), ("",))[0]
-        price = format_price(a.get("approx_price")) + (f"，{band}" if band else "")
-        kind = " / ".join(x for x in (a.get("index_group"), a.get("product_type")) if x)
-        reason = it.get("reason") or (a["_reasons"][-1] if a["_reasons"] else "")
-        line = f"{n}. {a.get('name', a['article_id'])}（{kind}，{a.get('colour', '')}，{price}）"
-        lines.append(line + (f" — {reason}" if reason else ""))
-    return "\n".join(lines)
+    order = {c["article_id"]: i for i, c in enumerate(cards or [])}
+    by_name: dict[str, str] = {}
+    for aid, it in sorted(seen.items(), key=lambda kv: order.get(kv[0], 10 ** 6)):
+        name = it.get("name") or ""
+        if len(name) >= 4:
+            by_name.setdefault(name.lower(), aid)
+    for name in sorted(by_name, key=len, reverse=True):          # 長的先換，避免短名稱吃掉長名稱的一部分
+        aid = by_name[name]
+        # 前後的「」也一起換掉，渲染時會再加上
+        text = re.sub(r"「?\s*" + re.escape(name) + r"\s*」?(?!\]\])", f"[[item:{aid}]]", text, flags=re.I)
+    text = re.sub(r"(\[\[item:\d{10}\]\])\s*\[\d+\]", r"\1", text)   # 「名稱」[3] → 去掉 LLM 自己寫的編號
+    # LLM 同時寫了 [[item:X]] 和名稱時，名稱換完會變成同一件並排兩次，只留一個
+    text = re.sub(r"(\[\[item:(\d{10})\]\])(?:\s*\[\[item:\2\]\])+", r"\1", text)
+    if not allow_style:
+        parts = re.split(r"(?<=[。！？!?\n])", text)
+        text = "".join(p for p in parts if not _STYLE_CLAIM.search(_PLACEHOLDER.sub("", p)))
+    return text.strip()
 
 
-def fallback(ledger: Ledger, n: int = FALLBACK_N) -> str:
-    """重寫幾次都不過時的兜底：直接用最近一次有結果的工具回傳套模板，不經過 LLM。"""
-    for c in reversed(ledger.calls):
-        if c["ids"]:
-            draft = {"text": "以下是我查到的結果：",
-                     "items": [{"article_id": a} for a in c["ids"][:n]]}
-            return render(draft, ledger)
-    return "抱歉，我現在沒辦法確認商品資訊。可以換個說法，或告訴我想找的類別和預算嗎？"
+def render(text: str, seen: dict, cards: list[dict]) -> tuple[str, list[dict]]:
+    """把 [[item:ID]] 換成名稱與卡片編號，最後附上所有商品卡。回傳 (給人看的文字, 卡片)。"""
+    cards = list(cards)
+
+    def sub(m):
+        aid = m.group(1)
+        if aid not in seen:
+            return ""
+        if all(c["article_id"] != aid for c in cards):
+            cards.append(seen[aid])
+        n = next(i for i, c in enumerate(cards, 1) if c["article_id"] == aid)
+        return f"「{seen[aid]['name']}」[{n}]"
+
+    body = _PLACEHOLDER.sub(sub, text)
+    body = _BARE_ID.sub(lambda m: f"「{seen[m.group(0).zfill(10)]['name']}」"
+                        if m.group(0).zfill(10) in seen else "", body)
+    body = re.sub(r"[ \t]+\n", "\n", body).strip()
+    if cards:
+        lines = []
+        for n, it in enumerate(cards, 1):
+            price = f"約 €{it['approx_price']:.2f}" if it.get("approx_price") else "價格不明"
+            lines.append(f"[{n}] {it['name']}｜{it['product_type']}・{it['colour']}｜"
+                         f"{it['index_group']}｜{price}\n    理由：{it.get('reason') or '—'}　#{it['article_id']}")
+        body += "\n\n" + "\n".join(lines)
+        body += "\n\n（價格為資料推估的約略值，幣別推測為歐元。）"
+    return body, cards
 
 
-def feedback_for(violations: list[Violation]) -> str:
-    """給 LLM 重寫用的說明。接 Agent 時：放進下一次呼叫的 system / user 訊息。"""
-    return ("上一份回覆有以下內容對不上工具回傳的資料，請修正後重寫。"
-            "商品只能用工具回傳過的 article_id；價格、名次、天數只能照抄工具回傳的數字，"
-            "不確定就不要寫數字。\n" + "\n".join(f"- {v}" for v in violations))
+# ═══════════════════════════ 幻覺率 ═══════════════════════════
+
+# 算「幻覺」的違規：事實錯了。直接寫名稱、編號、價格是格式問題（寫的可能是對的），不算進來
+FACTUAL = ("hallucinated_ids", "unsupported_numbers", "unsupported_claims", "wrong_band",
+           "style_without_description")
 
 
-@dataclass
-class Reply:
-    text: str
-    passed_first_try: bool                  # 算「幻覺率」用：第一份草稿就通過的比例
-    attempts: int                           # 總共產生了幾份草稿
-    used_fallback: bool
-    history: list[list[Violation]] = field(default_factory=list)   # 每份草稿的違規清單
+def hallucination_rate(first_drafts: list[dict]) -> float:
+    """第一稿就有事實錯誤的回覆比例（風險表第 7 條的「幻覺率」）。
 
-
-def respond(generate: Callable[[str | None], Any], ledger: Ledger,
-            max_retries: int = MAX_RETRIES) -> Reply:
-    """產生 → 檢核 → 重寫 → 兜底。
-
-    generate(feedback) 回傳一份草稿。第一次 feedback 是 None，之後是 feedback_for() 的說明。
-    接 Agent 時：generate 就是「帶著對話歷史再呼叫一次 LLM」，重寫時 LLM 也可以再呼叫工具，
-    只要工具走 ledger.call() 記帳即可。
+    first_drafts 是每一則回覆第一稿的違規（check() 的結果，或 agent 記的 first_pass）。
+    量的是 LLM 本身的幻覺程度；送到使用者面前的回覆已經過檢核，應該是 0。
     """
-    history = []
-    feedback = None
-    for attempt in range(1, max_retries + 2):
-        draft = generate(feedback)
-        violations = check(draft, ledger)
-        history.append(violations)
-        if not violations:
-            return Reply(render(draft, ledger), attempt == 1, attempt, False, history)
-        feedback = feedback_for(violations)
-    return Reply(fallback(ledger), False, len(history), True, history)
-
-
-def hallucination_rate(replies: list[Reply]) -> float:
-    """第一份草稿就有違規的比例（提案風險表第 7 條的「幻覺率」，模擬對話評估時用）。"""
-    return sum(not r.passed_first_try for r in replies) / len(replies) if replies else 0.0
-
-
-# ═══════════════════════════ 示範 ═══════════════════════════
-
-def sample_ledger() -> Ledger:
-    """假的工具回傳，欄位與格式照 recommend.py、query_tools.py 的實際輸出。"""
-    ledger = Ledger()
-    ledger.new_turn()
-    ledger.record("recommend",
-                  {"customer_id": "c001", "constraints": {"product_type": "Dress", "price_max": 30,
-                                                          "colour_exclude": ["Black"]}},
-                  {"items": [
-                      {"rank": 1, "article_id": "0706016001", "name": "Jade midi dress",
-                       "product_type": "Dress", "product_group": "Garment Full body",
-                       "colour": "Blue", "index_group": "Ladieswear", "approx_price": 24.99,
-                       "price_band": "mid", "sources": ["segment"],
-                       "reason": "Ladieswear × 25-34 近 5 天熱銷第 4 名"},
-                      {"rank": 2, "article_id": "0751471001", "name": "Gyda dress",
-                       "product_type": "Dress", "product_group": "Garment Full body",
-                       "colour": "White", "index_group": "Divided", "approx_price": 19.99,
-                       "price_band": "low", "sources": ["cooc"],
-                       "reason": "常和你最近買的商品一起被購買"},
-                      {"rank": 3, "article_id": "0610776002", "name": "Tilly dress",
-                       "product_type": "Dress", "product_group": "Garment Full body",
-                       "colour": "Pink", "index_group": "Ladieswear", "approx_price": 29.49,
-                       "price_band": "mid", "sources": ["repurchase", "segment"],
-                       "reason": "你 12 天前買過這件；Ladieswear × 25-34 近 5 天熱銷第 9 名"},
-                  ],
-                   "meta": {"customer_id": "c001", "constraints": {"price_max": 30}}})
-    return ledger
-
-
-def demo() -> None:
-    ledger = sample_ledger()
-    drafts = iter([
-        # 第一份：捏造一件商品、價格寫錯、名次寫錯
-        {"text": "幫你挑了幾件 30 歐元以內的洋裝，第一件只要 €17.99，是同年齡層熱銷第 1 名。",
-         "items": [{"article_id": "0706016001"}, {"article_id": "0999999001"}]},
-        # 第二份：照回饋修正
-        {"text": "幫你挑了三件 30 歐元以內、非黑色的洋裝：",
-         "items": [{"article_id": "0706016001"},
-                   {"article_id": "0751471001", "reason": "平價，常和你最近買的商品一起被購買"},
-                   {"article_id": "0610776002"}]},
-    ])
-
-    def generate(feedback):
-        if feedback:
-            print("── 回饋給 LLM ──\n" + feedback + "\n")
-        return next(drafts)
-
-    reply = respond(generate, ledger)
-    print("── 最後送出 ──")
-    print(reply.text)
-    print(f"\n草稿數 {reply.attempts}、第一份就通過 {reply.passed_first_try}、"
-          f"兜底 {reply.used_fallback}")
-
-
-if __name__ == "__main__":
-    if sys.argv[1:] == ["demo"]:
-        demo()
-    else:
-        print(__doc__)
+    if not first_drafts:
+        return 0.0
+    return sum(any(d.get(k) for k in FACTUAL) for d in first_drafts) / len(first_drafts)
