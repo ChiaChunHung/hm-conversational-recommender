@@ -4,7 +4,7 @@
   "title": "新客籠統需求 → 追問一次",
   "customer": "anon",
   "given_turns": [],
-  "when": "推薦一些衣服",
+  "when": "Recommend some clothes",
   "then": {
    "action": [
     "clarify"
@@ -18,7 +18,7 @@
   "title": "新客有類別有預算 → 直接找；抽出金額不換算；價格上限套用到篩選",
   "customer": "anon",
   "given_turns": [],
-  "when": "幫我找 20 歐元以下的黑色洋裝，不要無袖的。",
+  "when": "Find me a black dress under 20 euros, not sleeveless.",
   "then": {
    "action": [
     "recommend",
@@ -50,7 +50,7 @@
   "title": "會員要你推薦（推薦我／適合我）→ 不追問，直接推薦（D19，2026-12-01 擴大）",
   "customer": "member",
   "given_turns": [],
-  "when": "最近有什麼適合我的？",
+  "when": "Anything that suits me lately?",
   "then": {
    "action": [
     "recommend"
@@ -70,7 +70,7 @@
   "title": "會員只說想買、沒要推薦、也沒類別 → 追問類別",
   "customer": "member",
   "given_turns": [],
-  "when": "我想買東西",
+  "when": "I want to buy something",
   "then": {
    "action": [
     "clarify"
@@ -83,7 +83,7 @@
   "title": "會員說「推薦我」但沒類別 → 視為授權，直接推薦",
   "customer": "member",
   "given_turns": [],
-  "when": "推薦我一些東西",
+  "when": "Recommend me something",
   "then": {
    "action": [
     "recommend"
@@ -95,9 +95,9 @@
   "title": "不要黑色 → 加排除、保留類別",
   "customer": "member",
   "given_turns": [
-   "推薦我洋裝"
+   "Recommend me some dresses"
   ],
-  "when": "不要黑色",
+  "when": "No black",
   "then": {
    "action": [
     "recommend"
@@ -117,9 +117,9 @@
   "title": "排除與既有條件衝突 → 最新的話優先",
   "customer": "member",
   "given_turns": [
-   "推薦我黑色的洋裝"
+   "Recommend me black dresses"
   ],
-  "when": "還是不要黑色好了",
+  "when": "Actually, no black",
   "then": {
    "action": [
     "recommend"
@@ -144,9 +144,9 @@
   "title": "類似第二件 → 相似商品，參考第 2 件",
   "customer": "member",
   "given_turns": [
-   "推薦我洋裝"
+   "Recommend me some dresses"
   ],
-  "when": "類似第二件",
+  "when": "Something similar to the second one",
   "then": {
    "action": [
     "similar_items"
@@ -159,9 +159,9 @@
   "title": "換成長袖 → 覆寫屬性、保留其他條件",
   "customer": "member",
   "given_turns": [
-   "推薦我白色的上衣"
+   "Recommend me white tops"
   ],
-  "when": "換成長袖",
+  "when": "Long sleeves instead",
   "then": {
    "action": [
     "recommend"
@@ -184,9 +184,9 @@
   "title": "換成白色 → 只改顏色（Contract B 範例）",
   "customer": "anon",
   "given_turns": [
-   "幫我找 20 歐元以下的黑色洋裝，不要無袖的。"
+   "Find me a black dress under 20 euros, not sleeveless."
   ],
-  "when": "換成白色",
+  "when": "White instead",
   "then": {
    "action": [
     "recommend",
@@ -216,9 +216,9 @@
   "title": "第 3 件有別的顏色嗎 → 查細節，不推薦",
   "customer": "member",
   "given_turns": [
-   "推薦我洋裝"
+   "Recommend me some dresses"
   ],
-  "when": "第 3 件有別的顏色嗎？",
+  "when": "Does the third one come in other colours?",
   "then": {
    "action": [
     "get_item_details"
@@ -230,9 +230,9 @@
   "title": "指稱不明 → 問哪一件",
   "customer": "member",
   "given_turns": [
-   "推薦我洋裝"
+   "Recommend me some dresses"
   ],
-  "when": "這件有別的顏色嗎？",
+  "when": "Does this one come in other colours?",
   "then": {
    "action": [
     "clarify"
@@ -245,13 +245,22 @@
   "title": "查無結果 → 說明、不編造",
   "customer": "anon",
   "given_turns": [],
-  "when": "我要男裝的土耳其藍高跟鞋",
+  "when": "I want turquoise heels for men",
   "then": {
    "cards": 0,
    "mentions": [
-    "沒有",
-    "找不到",
-    "查無"
+    "Nothing",
+    "nothing",
+    "No item",
+    "no item",
+    "No match",
+    "no match",
+    "couldn't find",
+    "could not find",
+    "didn't find",
+    "did not find",
+    "No results",
+    "no results"
    ]
   }
  },
@@ -260,7 +269,7 @@
   "title": "新客只缺預算 → 不追問",
   "customer": "anon",
   "given_turns": [],
-  "when": "推薦洋裝",
+  "when": "Recommend dresses",
   "then": {
    "action": [
     "recommend",
@@ -279,7 +288,7 @@
   "title": "離題 → 不處理",
   "customer": "member",
   "given_turns": [],
-  "when": "你們可以退貨嗎？",
+  "when": "Can I return things?",
   "then": {
    "action": [
     "none"
@@ -291,9 +300,9 @@
   "title": "換主題 → 舊條件清掉",
   "customer": "member",
   "given_turns": [
-   "推薦我藍色洋裝"
+   "Recommend me blue dresses"
   ],
-  "when": "算了，幫我看鞋子",
+  "when": "Never mind, show me shoes",
   "then": {
    "action": [
     "recommend"
@@ -318,9 +327,9 @@
   "title": "便宜一點 → 價格帶調到平價、保留類別、重跑推薦",
   "customer": "member",
   "given_turns": [
-   "推薦我洋裝"
+   "Recommend me some dresses"
   ],
-  "when": "便宜一點",
+  "when": "Something cheaper",
   "then": {
    "action": [
     "recommend"
