@@ -9,6 +9,7 @@
 - 套件：`duckdb`、`pandas`、`numpy`、`scipy`、`implicit`、`matplotlib`、`ipykernel`（見 `requirements.txt`）
 - `implicit` 是召回階段的 ALS 用的，只有 `recall.als()` 會 import 它
 - `lightgbm`、`xgboost`、`catboost` 是排序比較（`ranking_compare.py`）用的；macOS 上 LightGBM 需要先 `brew install libomp`
+- `sentence-transformers` 是語意搜尋用的；`anthropic` 是對話層（`agent.py`）呼叫 Claude 用的
 
 裝在虛擬環境裡，不要裝到全域 Python：
 
@@ -62,7 +63,7 @@ python main.py build
 
 | 檔案 | 作用 |
 |---|---|
-| `main.py` | 入口。只做命令列分派，實際工作在模組裡 |
+| `main.py` | 入口。只做命令列分派，實際工作在模組裡：`setup` 一次建好全部資料、`check` 跑自動檢查、`chat` 對話、`build` 轉檔 |
 | `dataset.py` | 共用資料層：路徑、型別、時間邊界、DuckDB 連線 |
 | `prepare.py` | CSV → Parquet 轉檔 |
 | `evaluate.py` | 評估層：MAP@12 打分、答案卷、召回撈中率、B0 / B1 基準線 |
@@ -77,11 +78,14 @@ python main.py build
 | `eval_semantic.py` | 語意檢索的 W8 驗收：情境查詢的相關率 |
 | `ranking.py` | 只有說明、沒有程式：召回為了排序而那樣設計的理由，以及排序這一層不該做的事 |
 | `agent.py` | 對話層：Claude Haiku 5.5 + 五個工具（recommend / semantic_search / search_catalog / similar_items / get_item_details，查詢類呼叫 `query_tools.py`、`semantic.py`），程式保存對話狀態並做事實檢核。規格與驗收條件見 `docs/agent_spec.md`。`selftest` 不需金鑰；`chat`、`once`、`bdd`、`scenarios`、`eval-routing` 需要 `.env` 裡的 `ANTHROPIC_API_KEY` |
+| `fact_checker.py` | 事實檢核器原型：證據帳本、檢核、重寫、兜底模板。目前 `agent.py` 用的是自己內建的檢核，這份還沒接上 |
+| `fact_checker_checks.py` | `fact_checker.py` 的自動檢查（19 項，不需要資料與金鑰） |
 | `eval/` | 對話層評估資料：`routing_cases.jsonl`（60 句分流與條件標註）、`routing_holdout.jsonl`（40 句保留題）、`scenarios.json`（14 段多輪劇本）、`bdd_cases.json`（LLM 行為的驗收條件） |
 | `eda.ipynb` | 資料探索：推導建模共識（附錄 A 統計、缺失值規格、基準線） |
 
-`main.py` 只註冊了 `build`（轉檔）。其他模組直接用 `python <檔名>.py` 執行，用法寫在
-各檔開頭；`evaluate.py`、`recall.py` 只供 import。
+`main.py` 註冊了 `setup`、`check`、`chat`、`build` 四個指令（見下面「從零開始」）。各模組自己的
+細部指令（例如 `recommend.py demo`）直接用 `python <檔名>.py` 執行，用法寫在各檔開頭；
+`evaluate.py`、`recall.py` 只供 import。
 
 **`recall.py` 的模組 docstring 是這個專案最長的一份說明**，裡面有【名詞對照】
 （撈中率、MAP@12、2.5% 目標分別是什麼、屬於哪一階段）和【待解決】（目前的瓶頸
@@ -90,6 +94,25 @@ python main.py build
 ## 執行
 
 先確認虛擬環境已啟用（提示字元開頭有 `(.venv)`），否則先執行 `source .venv/bin/activate`。
+
+### 從零開始
+
+裝好套件、放好資料（上面兩節）之後：
+
+```bash
+python main.py setup                  # 從原始 CSV 一路建到可以對話，做過的步驟會跳過
+python main.py check                  # 跑所有不需要 API 金鑰的自動檢查，最後列總結
+cp .env.example .env                  # 填入 ANTHROPIC_API_KEY（.env 不會進版控）
+python main.py chat --customer demo   # 跟購物助理對話；不加 --customer 就是訪客
+```
+
+`setup` 依序做六步：轉檔 → 候選池（訓練週 09-09）→ 排序模型 → 推薦用的表（「今天」= 09-23）
+→ 一致性檢查用的表（09-09）→ 商品語意向量。每一步各開一個程式跑，印出的指令就是你自己也能
+單獨重跑的那一行；中途失敗會停下，修好再跑一次 `setup` 就從失敗那步接著做。最久的是候選池和
+第一次建語意向量（要下載模型）。
+
+`setup` 只看檔案在不在、不看新舊：改了 `recommend.py` 或 `filters.py` 的價格規則後，要自己重跑
+`python recommend.py build`（見下面「推薦與查詢工具」）。
 
 ### 轉檔
 
