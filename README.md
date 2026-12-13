@@ -6,8 +6,7 @@ ranking) built on H&M's real transactions decides which products to show. Every 
 and number in a reply comes from the engine and is checked before it reaches the customer.
 
 Data: Kaggle "H&M Personalized Fashion Recommendations" (105,542 products, 31.8 million
-transactions, 2018-09-20 to 2020-09-22). The assistant speaks English and Traditional Chinese:
-it replies in the language of each message.
+transactions, 2018-09-20 to 2020-09-22). The assistant always replies in English.
 
 ## Quick start
 
@@ -138,11 +137,11 @@ price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py
 | `agent.py` | Conversation layer: dialogue state, follow-up policy, engine calls, replies. Spec and acceptance criteria in `docs/agent_spec.md` |
 | `fact_checker.py` | Checks every reply: product IDs, numbers, "best-selling", trends, price bands and style claims must have evidence. Also computes the hallucination rate |
 | `fact_checker_checks.py` | Automated checks for the fact checker (no data or API key needed) |
-| `eval/` | Conversation test sets: `routing_cases.jsonl` (60 sentences used during development), `routing_holdout.jsonl` (40 held-out sentences), `routing_holdout_en.jsonl` (the same 40 in English), `bdd_cases.json` (behaviour criteria), `scenarios.json` (14 multi-turn scripts) |
+| `eval/` | Conversation test sets: `routing_cases.jsonl` (60 sentences used during development), `routing_holdout.jsonl` (40 held-out sentences never used to tune the prompts), `bdd_cases.json` (behaviour criteria), `scenarios.json` (14 multi-turn scripts); all in English |
 | `eda.ipynb` | Data exploration behind the modelling decisions |
 
-Code comments and module docstrings are in Traditional Chinese; this README and the assistant's
-English conversation are the English deliverables. The longest explanation in the code is the
+Code comments and module docstrings are in Traditional Chinese; the README, the assistant and
+its test sets are in English. The longest explanation in the code is the
 docstring of `recall.py` (glossary of metrics, open problems).
 
 ## Running the parts on their own
@@ -155,7 +154,7 @@ python query_tools.py details 0706016001
 
 python agent.py once "Find me a dress under 30 euros" --customer demo
 python agent.py selftest                                  # no API key needed
-python agent.py eval-routing --cases routing_holdout_en.jsonl
+python agent.py eval-routing --cases routing_holdout.jsonl
 python agent.py bdd                                       # behaviour criteria, 3 runs each
 python agent.py scenarios                                 # multi-turn transcripts for manual review
 ```
@@ -178,25 +177,25 @@ differences) and answers in under 0.05 s at p95.
 
 Conversation (Claude Haiku 5.5):
 
-| Measure (40 held-out sentences, never used to tune the prompts) | Chinese | English | Target |
+| Measure | 60 development sentences | 40 held-out sentences | Target |
 |---|---|---|---|
-| Routing accuracy: the right action (recommend, search, follow-up question …) | 95.0% | 92.5% | ≥ 90% |
-| Criteria F1: category, colour, budget … extracted correctly | 0.884 | 0.935 | ≥ 0.85 (KPI: ≥ 0.90) |
-| Response time, p95 (two LLM calls + engine) | 5.4 s | 4.7 s | ≤ 5 s |
+| Routing accuracy: the right action (recommend, search, follow-up question …) | 98.3% | 100% | ≥ 90% |
+| Criteria F1: category, colour, budget … extracted correctly | 0.929 | 0.903 | ≥ 0.85 (KPI: ≥ 0.90) |
+| Response time, p95 (two LLM calls + engine) | 4.8 s | 4.2 s | ≤ 5 s |
 | Replies sent with a fact-check violation | 0 | 0 | 0 |
-| First drafts with a wrong number or claim, before checking | 22% | 18% | — |
+| First drafts with a wrong number or claim, before checking | 15% | 5% | — |
 
-Criteria F1 has two targets in the proposal: 0.85 to accept the dialogue layer, 0.90 as the
-project KPI. English meets both; Chinese meets the first and falls just short of the second.
+The held-out sentences were never used to tune the prompts. Criteria F1 has two targets in the
+proposal, 0.85 to accept the dialogue layer and 0.90 as the project KPI; both sets meet both,
+the held-out set by a small margin.
 
-Behaviour criteria (`bdd`, each run 3 times, all 3 must pass): 16 of 17 pass. The failing one
-(B03b) is a returning customer who only says they want to buy something: the assistant should
-ask which category, but sometimes recommends without asking.
+Behaviour criteria (`bdd`, 17 multi-turn cases such as "no black", "long sleeves instead",
+"similar to the second one", "cheaper"; each run 3 times and all 3 must pass): 17 of 17 pass.
 
-The first-draft row is why the fact checker exists: about one LLM draft in five states a rank,
-sales figure or trend that the evidence does not support. Another 18–22% mention fabric or fit
+The first-draft row is why the fact checker exists: 5–15% of LLM drafts state a rank, sales
+figure or trend that the evidence does not support, and another 10–13% mention fabric or fit
 without a product description to back it. All of these are fixed, rewritten or removed before
-the reply is shown. A full evaluation run of 40 sentences costs about US$0.025.
+the reply is shown. An evaluation run of 40 sentences costs about US$0.02.
 
 Semantic search: 90.0% of results judged relevant on occasion queries ("for a wedding",
 "for camping") when the LLM first rewrites the request into English product language, versus
@@ -204,9 +203,10 @@ Semantic search: 90.0% of results judged relevant on occasion queries ("for a we
 
 ## Known limitations
 
-- **Response time.** p95 is 5.4 s in Chinese and 4.7 s in English against a 5 s target. Most of
-  the time is the two LLM calls; the engine usually answers in under 0.3 s. The first description search
-  after start-up takes about 5 s more while the embedding model loads.
+- **Response time.** p95 meets the 5 s target (4.2–4.8 s), but with little margin. The median
+  is about 2.6 s, mostly the two LLM calls; the engine usually answers in under 0.3 s. The slowest
+  replies (about 8.6 s) are the first description search after start-up, which loads the
+  embedding model; warming it up when the chat starts would remove that wait.
 - **Not yet done:** the human evaluation (10 people × 5 scenarios) and the 300 simulated
   conversations planned in the proposal; a web chat interface (the assistant runs in the
   terminal for now); the "two-stage engine + conversation" (B3) offline comparison.
@@ -216,7 +216,6 @@ Semantic search: 90.0% of results judged relevant on occasion queries ("for a we
 - **Recall coverage.** The candidate pool contains 19.2% of the items customers actually bought
   in the validation week, below the 30% target; ranking already exceeds its MAP@12 target, and
   enlarging the pool has not been re-evaluated since.
-- **One behaviour criterion fails** (B03b above).
 - **Prices are estimates** (most common transaction price × 590, currency assumed to be euros).
 
 ## Notes
