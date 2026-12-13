@@ -154,6 +154,18 @@ def test_autofix_collapses_duplicate_item():
     assert out.count(f"[[item:{A1}]]") == 1, out
 
 
+def test_autofix_collapses_name_repeated_in_parentheses():
+    out = fc.autofix(f"[[item:{A1}]] (Elizabeth dress, black) is a good start.", SEEN, CARDS)
+    assert out == f"[[item:{A1}]] (black) is a good start.", out
+    out = fc.autofix(f"推薦 [[item:{A1}]]（Elizabeth dress，黑色）。", SEEN, CARDS)
+    assert out.count(f"[[item:{A1}]]") == 1, out
+
+
+def test_en_other_superlatives_checked():
+    assert "unsupported_claims" in bad(f"[[item:{A1}]] is the strongest seller on this list.")
+    assert bad(f"[[item:{A3}]] is the top seller here.") == []
+
+
 def test_strip_violations_keeps_clean_sentences():
     assert fc.strip_violations("第一句沒問題。這件 €20。最後一句。", SEEN, CARDS) == "第一句沒問題。最後一句。"
 
@@ -173,6 +185,72 @@ def test_hallucination_rate():
     drafts = [{}, {"name_in_text": ["x"]}, {"unsupported_numbers": ["rank:9"]}, {"wrong_band": ["平價"]}]
     assert fc.hallucination_rate(drafts) == 0.5            # 直接寫名稱是格式問題，不算幻覺
     assert fc.hallucination_rate([]) == 0.0
+
+
+# ── 英文回覆（老師用英文聊）。寫法照 agent.py 回覆提示詞要求的 ──
+
+def test_en_own_evidence_passes():
+    assert bad(f"[[item:{A1}]] is ranked No. 26 in 50-59 Ladieswear sales over the last 5 days.") == []
+    assert bad(f"You bought [[item:{A2}]] 12 days ago.") == []
+    assert bad(f"[[item:{A3}]] sold 1,868 in the last 28 days.") == []        # 千分位
+
+
+def test_en_budget_echo_and_count_pass():
+    assert bad("I found 3 dresses, all under 30 euros.", budget=30) == []
+    assert bad("Here are 3 items for you.") == []
+
+
+def test_en_correct_band_and_best_seller_pass():
+    assert bad(f"[[item:{A2}]] is an affordable pick.") == []
+    assert bad(f"[[item:{A3}]] is the best-selling one.") == []
+
+
+def test_en_decimal_and_abbreviation_do_not_split_sentences():
+    # 「No. 26」的句點不是句尾：切開的話「26」會變成沒有商品的句子，A2 的名次就能混過去
+    assert "unsupported_numbers" in bad(f"[[item:{A2}]] is ranked No. 26 in sales.")
+
+
+def test_en_wrong_numbers_blocked():
+    assert "unsupported_numbers" in bad(f"[[item:{A2}]] is ranked No. 26 in sales over the last 5 days.")
+    assert "unsupported_numbers" in bad("One of them sold 99,999 in the last 7 days.")
+    assert "unsupported_numbers" in bad("I found 13 items.")
+
+
+def test_en_price_blocked():
+    assert "price_in_text" in bad("It costs about €19.99.")
+    assert "price_in_text" in bad("Only 20 euros.")
+
+
+def test_en_wrong_band_blocked():
+    assert bad(f"[[item:{A3}]] is an affordable pick.") == ["wrong_band"]
+    assert bad("These are all premium pieces.", cards=[SEEN[A1], SEEN[A2]]) == ["wrong_band"]
+
+
+def test_en_false_claims_blocked():
+    assert "unsupported_claims" in bad(f"[[item:{A1}]] is the best-selling one.")
+    assert "unsupported_claims" in bad(f"Sales of [[item:{A3}]] are growing.")
+
+
+def test_en_style_blocked():
+    assert "style_without_description" in bad(f"[[item:{A1}]] has a flattering, slim-fit cut.")
+
+
+def test_en_sentences_are_checked_separately():
+    # 兩句各講各的商品：A1 的名次在第一句、A2 的天數在第二句，都對
+    assert bad(f"[[item:{A1}]] is ranked No. 26 in sales. You bought [[item:{A2}]] 12 days ago.") == []
+
+
+def test_single_word_name_needs_exact_case():
+    seen = {**SEEN, "0123450001": _item("0123450001", "Sweatshirt", "low", 14.99, {"popularity": _pop(5, 9, 4)})}
+    assert "name_in_text" not in [k for k, v in fc.check("A cozy sweatshirt goes well with it.", seen, CARDS).items() if v]
+    assert "name_in_text" in [k for k, v in fc.check("The Sweatshirt goes well with it.", seen, CARDS).items() if v]
+
+
+def test_en_autofix_and_render():
+    out = fc.autofix('I recommend "Elizabeth dress". It has a flattering cut.', SEEN, CARDS)
+    assert out == f"I recommend [[item:{A1}]].", out
+    text, _ = fc.render(out, SEEN, CARDS, lang="en")
+    assert "Elizabeth dress [1]" in text and "approx. €29.99" in text and "Why:" in text and "約" not in text
 
 
 def main() -> None:

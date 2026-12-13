@@ -249,6 +249,7 @@ class DialogueState:
         self.last_recommendations: list[dict] = []
         self.last_action: str | None = None
         self.followups = 0
+        self.lang = "zh"                   # 回覆語言，每輪依使用者那句話決定（見 detect_lang）
 
     def snapshot(self) -> dict:
         return {"has_history": self.has_history, "slots": copy.deepcopy(self.slots),
@@ -439,7 +440,17 @@ def build_request(st: DialogueState, action: str, detail: dict, ex: dict) -> dic
         "ref_indices": detail.get("ref_indices", []),
         "top_k": K,
         "notes": notes,
+        "lang": st.lang,
     }
+
+
+def detect_lang(text: str) -> str:
+    """使用者這句話有中文就用繁體中文回，否則用英文。每輪各自判斷，中途換語言也跟得上。"""
+    return "zh" if re.search(r"[\u4e00-\u9fff]", text) else "en"
+
+
+BAND_NAME = {"zh": {"low": "平價", "mid": "中價", "high": "高價"},
+             "en": {"low": "affordable", "mid": "mid-range", "high": "premium"}}
 
 
 # ═══════════════════════════ 引擎（Contract D：回傳商品＋證據）═══════════════════════════
@@ -498,21 +509,30 @@ def _info(ids: list[str]) -> dict[str, dict]:
 
 
 def _cond_list(req: dict) -> list[str]:
-    f = req["filters"]
+    f, en = req["filters"], req.get("lang") == "en"
+    no = "not {}" if en else "非 {}"
     parts = []
     for k in ("index_group", "product_group", "product_type", "colour"):
         parts += f.get(k, [])
-    parts += [f"非 {x}" for x in f.get("colour_exclude", [])]
-    parts += req["text_attrs"] + [f"非 {x}" for x in req["text_exclude"]]
+    parts += [no.format(x) for x in f.get("colour_exclude", [])]
+    parts += req["text_attrs"] + [no.format(x) for x in req["text_exclude"]]
     if f.get("price_max"):
-        parts.append(f"約 €{f['price_max']:g} 以內")
+        parts.append(f"under about €{f['price_max']:g}" if en else f"約 €{f['price_max']:g} 以內")
     if f.get("price_band"):
-        parts.append("／".join({"low": "平價", "mid": "中價", "high": "高價"}[b] for b in f["price_band"]))
+        names = BAND_NAME[req.get("lang", "zh")]
+        parts.append(("/" if en else "／").join(names[b] for b in f["price_band"]))
     return parts
 
 
 def _cond_text(req: dict) -> str:
-    return "、".join(_cond_list(req))
+    return (", " if req.get("lang") == "en" else "、").join(_cond_list(req))
+
+
+def _matches(req: dict, cond: str) -> str:
+    """理由後面接「符合哪些條件」。"""
+    if not cond:
+        return ""
+    return f"; matches: {cond}" if req.get("lang") == "en" else f"；符合：{cond}"
 
 
 def _popularity(ids: list[str]) -> dict[str, dict]:
@@ -562,10 +582,17 @@ def _items(ids: list[str], reason: str, req: dict | None = None, source: str = "
     return out
 
 
-def _note(n: int, scope: str = "catalog") -> str | None:
+def _note(n: int, scope: str = "catalog", lang: str = "zh") -> str | None:
     """結果少於 K 件時的說明。只有推薦引擎是「整個目錄依條件篩」，才能說全目錄只有幾件。"""
     if n >= K:
         return None
+    if lang == "en":
+        if scope == "catalog":
+            return "No item matches all the criteria" if n == 0 else f"Only {n} items in the catalog match"
+        what = {"keyword": "The name search", "semantic": "The description search",
+                "similar": "The similar-item search"}[scope]
+        return (f"{what} found only {n} items (the catalog may have more; "
+                "try other words or loosen a criterion)")
     if scope == "catalog":
         return "沒有商品符合所有條件" if n == 0 else f"全目錄只有 {n} 件符合條件"
     what = {"keyword": "名稱查詢", "semantic": "語意檢索", "similar": "相似商品"}[scope]
@@ -632,8 +659,10 @@ def _rec_evidence(customer_id: str, ids: list[str], extra_pad: set[str]) -> dict
     return out
 
 
-def reason_text(ev: dict) -> str:
+def reason_text(ev: dict, lang: str = "zh") -> str:
     """推薦理由由證據組成，所以理由裡的每個數字都查得到出處。最多三點。"""
+    if lang == "en":
+        return _reason_text_en(ev)
     out = []
     if ev.get("repurchase"):
         out.append(f"你 {ev['repurchase']['days_since_bought']} 天前買過這件")
@@ -660,6 +689,35 @@ def reason_text(ev: dict) -> str:
         else:
             out.append("符合你的條件")
     return "；".join(out[:3])
+
+
+def _reason_text_en(ev: dict) -> str:
+    """reason_text 的英文版，規則逐條對應。數字的寫法跟回覆提示詞的英文寫法一致，事實檢核認得。"""
+    out = []
+    if ev.get("repurchase"):
+        out.append(f"You bought this {ev['repurchase']['days_since_bought']} days ago")
+    if ev.get("copurchase"):
+        w = ev["copurchase"]["with"]
+        other = next((a for a in w if not a["same_product"]), None)
+        out.append(f"Often bought together with \u201c{other['name']}\u201d, which you bought" if other
+                   else "You bought this style in another colour; the two are often bought together")
+    if ev.get("segment"):
+        sg = ev["segment"]
+        out.append(f"Ranked No. {sg['rank']} in {sg['group']} sales over the last {sg['window_days']} days")
+    if ev.get("similar_customers"):
+        out.append("Customers with similar taste also bought it")
+    hm = ev.get("history_match") or {}
+    if (hm.get("product_type_share") or 0) >= 0.2 and len(out) < 3:
+        out.append(f"{round(100 * hm['product_type_share'])}% of what you have bought is this type")
+    if not out:
+        pd_ = ev.get("padding") or {}
+        if pd_.get("basis") == "popular_14d":
+            out.append(f"Matches your criteria; ranked No. {pd_['rank']} store-wide over the last 14 days")
+        elif pd_.get("sales_28d"):
+            out.append(f"Matches your criteria; sold {pd_['sales_28d']} in the last 28 days")
+        else:
+            out.append("Matches your criteria")
+    return "; ".join(out[:3])
 
 
 TEXT_POOL = 60      # 有描述特徵條件時，先向 recommend 多要幾件再篩
@@ -689,13 +747,14 @@ def run_recommend(req: dict) -> dict:
     for a in ids:
         base = by_id.get(a) or info[a]
         ev = {**evs[a], "constraint_match": _cond_list(req)}
-        reason = reason_text(ev)
+        reason = reason_text(ev, req.get("lang", "zh"))
         if ev["sources"] == ["padding"] and cond:      # 補位沒有個人化證據，理由只講條件與排序依據（D13）
-            reason = reason.replace("符合你的條件", f"符合你指定的條件：{cond}", 1)
+            reason = (reason.replace("Matches your criteria", f"Matches your criteria: {cond}", 1)
+                      .replace("符合你的條件", f"符合你指定的條件：{cond}", 1))
         items.append({**{k: base.get(k) for k in ("article_id", "name", "product_type", "product_group",
                                                    "colour", "index_group", "approx_price", "price_band")},
                       "reason": reason, "evidence": ev})
-    return {"items": items, "note": _note(len(items))}
+    return {"items": items, "note": _note(len(items), lang=req.get("lang", "zh"))}
 
 
 def _semantic():
@@ -716,13 +775,16 @@ def run_semantic(req: dict) -> dict:
         # 備援走推薦引擎：照樣套硬性條件，依個人化分數（訪客是熱銷）排。不用關鍵字硬比對：
         # 「black dress」要求名稱同時有兩個字，會把大部分黑色洋裝漏掉
         out = run_recommend(req)
-        out["fallback"] = "語意檢索暫時不能用，改成依你的條件推薦（描述裡的風格偏好這次沒用上）"
+        out["fallback"] = ("The description search is unavailable, so these are recommended by your criteria "
+                           "(the style in your description was not used this time)" if req.get("lang") == "en"
+                           else "語意檢索暫時不能用，改成依你的條件推薦（描述裡的風格偏好這次沒用上）")
         return out
     ids = _text_keep([h["article_id"] for h in hits], req)[:K]
     sim = {h["article_id"]: {"query_en": req["query_en"], "similarity": h["similarity"]} for h in hits}
-    cond = _cond_text(req)
-    return {"items": _items(ids, "與你描述的需求相近" + (f"；符合：{cond}" if cond else ""),
-                            req, "semantic", sim), "note": _note(len(ids), "semantic")}
+    en = req.get("lang") == "en"
+    return {"items": _items(ids, ("Close to what you described" if en else "與你描述的需求相近")
+                            + _matches(req, _cond_text(req)), req, "semantic", sim),
+            "note": _note(len(ids), "semantic", req.get("lang", "zh"))}
 
 
 def run_catalog(req: dict) -> dict:
@@ -738,9 +800,10 @@ def run_catalog(req: dict) -> dict:
         rows = qt.search_catalog(req["filters"], words, k=k)
     ids = _text_keep([r["article_id"] for r in rows], req)[:K]
     m = {a: {"keywords": words} for a in ids}
-    cond = _cond_text(req)
-    return {"items": _items(ids, f"名稱含「{' '.join(words)}」" + (f"；符合：{cond}" if cond else ""),
-                            req, "keyword", m), "note": _note(len(ids), "keyword")}
+    kw = " ".join(words)
+    head = f"Name contains \u201c{kw}\u201d" if req.get("lang") == "en" else f"名稱含「{kw}」"
+    return {"items": _items(ids, head + _matches(req, _cond_text(req)), req, "keyword", m),
+            "note": _note(len(ids), "keyword", req.get("lang", "zh"))}
 
 
 def run_similar(req: dict) -> dict:
@@ -765,30 +828,32 @@ def run_similar(req: dict) -> dict:
         ORDER BY similarity DESC, a.article_id LIMIT {K}
     """, [ref["article_id"]] + params, con=con)
     ids = [r["article_id"] for r in rows]
-    cond = _cond_text(req)
     m = {r["article_id"]: {"reference_article": ref["article_id"], "similarity": round(r["similarity"], 4)}
          for r in rows}
-    return {"items": _items(ids, f"與第 {ref['index']} 件「{ref['name']}」風格相近"
-                            + (f"；符合：{cond}" if cond else ""), req, "similar", m), "note": _note(len(ids), "similar")}
+    head = (f"Similar in style to item {ref['index']}, \u201c{ref['name']}\u201d" if req.get("lang") == "en"
+            else f"與第 {ref['index']} 件「{ref['name']}」風格相近")
+    return {"items": _items(ids, head + _matches(req, _cond_text(req)), req, "similar", m),
+            "note": _note(len(ids), "similar", req.get("lang", "zh"))}
 
 
 MAX_VARIANTS = 10     # 同款其他顏色最多列幾個
 
 
-def run_details(article_ids: list[str]) -> dict:
+def run_details(article_ids: list[str], lang: str = "zh") -> dict:
     """商品細節與同款其他顏色（B08，query_tools.get_item_details）。同款其他顏色也算工具回傳過的商品。"""
     rows = qt.get_item_details(article_ids)
     variants = []
     for r in rows:
         r["other_colours"] = r["other_colours"][:MAX_VARIANTS]
-        variants += _items([o["article_id"] for o in r["other_colours"]], f"「{r['name']}」的其他顏色",
+        variants += _items([o["article_id"] for o in r["other_colours"]],
+                           f"Another colour of \u201c{r['name']}\u201d" if lang == "en" else f"「{r['name']}」的其他顏色",
                            source="same_product")
     return {"details": rows, "variants": variants}
 
 
 # ═══════════════════════════ 回覆、事實檢核、渲染 ═══════════════════════════
 
-REPLY_SYSTEM = """你是 H&M 線上商店的購物助理，用繁體中文回覆，語氣親切、簡短。
+REPLY_SYSTEM = """你是 H&M 線上商店的購物助理，語氣親切、簡短。用【對話狀態】裡「回覆語言」指定的語言回覆（繁體中文或 English）。
 
 每則訊息附三樣東西：【對話狀態】、使用者這句話、【系統執行結果】。商品是系統找的，條件是系統記的；你只負責把結果講成人話。
 
@@ -817,7 +882,17 @@ REPLY_SYSTEM = """你是 H&M 線上商店的購物助理，用繁體中文回覆
 - 說「平價」「中價」「高價」時，要對得上該件商品的 price_band（low / mid / high）。
 - 不要從商品名稱推論特色（名稱有 wide 不代表版型寬、有 Slim 不代表合身）。名稱不是證據。
 - 清單類結果沒有商品描述，所以**不要講版型、剪裁、材質、布料、舒不舒服、保不保暖**；想知道的話建議使用者問細節。只有 get_item_details 的 details 裡有 description，才能講這些。
-- 結尾最多問一句要不要調整（換顏色、類似某一件、看細節）。"""
+- 結尾最多問一句要不要調整（換顏色、類似某一件、看細節）。
+
+## 回覆語言是 English 時
+上面的規則一樣適用。數字照下列寫法，系統才核對得到：
+- 名次：ranked No. 26（不要寫 #26、26th、top 26）
+- 期間：in the last 7 days；幾天前：12 days ago
+- 銷量：sold 168；件數：12 items；次數：7 times；比例：33%
+- 「最好賣」：the best-selling one / best seller，只能用在 list_facts 那件。形容族群名次時不要用 best-selling，寫 ranked No. N in … sales
+- 成長／下滑：growing / declining（只能照 trend 用）
+- 價格帶：affordable（low）、mid-range（mid）、premium（high）
+- 不要寫商品名稱（用 [[item:編號]]），也不要寫 fabric、material、fit、comfortable 這類款式說法（除非是 get_item_details）。"""
 
 # ═══════════════════════════ 對話 ═══════════════════════════
 
@@ -860,7 +935,8 @@ class Agent:
         st = self.state
         lines = ["【對話狀態】",
                  "使用者：" + ("已登入會員（有購買紀錄）" if st.has_history else "訪客（沒有購買紀錄）"),
-                 "目前條件：" + (json.dumps(st.active_slots(), ensure_ascii=False) if st.active_slots() else "無")]
+                 "目前條件：" + (json.dumps(st.active_slots(), ensure_ascii=False) if st.active_slots() else "無"),
+                 "回覆語言：" + ("English" if st.lang == "en" else "繁體中文")]
         if st.last_recommendations:
             lines.append("最近列出的清單：")
             lines += [f"[{i}] {it['name']}（{it['product_type']}・{it['colour']}）"
@@ -911,7 +987,7 @@ class Agent:
                 return run_similar(req)
             if action == "get_item_details":
                 ids = [self.state.last_recommendations[i - 1]["article_id"] for i in req["ref_indices"]]
-                return run_details(ids)
+                return run_details(ids, req.get("lang", "zh"))
         except Exception as e:                   # 引擎錯誤不讓對話中斷，交給回覆說明
             return {"items": [], "error": f"{type(e).__name__}: {e}"}
         return {}
@@ -928,7 +1004,8 @@ class Agent:
         resp = self._call(REPLY_SYSTEM, msgs, think=THINK_REPLY)
         text = _text(resp)
         if resp.stop_reason == "refusal":
-            text = "抱歉，這個問題我沒辦法回答。可以換個方式描述你想找的商品嗎？"
+            text = ("Sorry, I can't help with that. Could you describe the item you're looking for in another way?"
+                    if self.state.lang == "en" else "抱歉，這個問題我沒辦法回答。可以換個方式描述你想找的商品嗎？")
         self._first_violations = {k: v for k, v in check(text, self.seen, cards, allow_style, budget, bands).items()
                                   if v and k != "ok"}
         text = autofix(text, self.seen, cards, allow_style)
@@ -954,6 +1031,7 @@ class Agent:
         before = st.snapshot()
 
         t_ex = time.perf_counter()
+        st.lang = detect_lang(user_text)
         ex = self.extract(user_text)                                    # ①
         extract_ms = round(1000 * (time.perf_counter() - t_ex))
         slots_before = copy.deepcopy(st.slots)
@@ -999,7 +1077,7 @@ class Agent:
         t_re = time.perf_counter()
         text, checks, retried = self.reply(user_text, result_for_llm, cards)   # ⑤
         reply_ms = round(1000 * (time.perf_counter() - t_re))
-        shown, cards = render(text, self.seen, cards)
+        shown, cards = render(text, self.seen, cards, st.lang)
 
         # 狀態收尾
         if listed:
@@ -1459,8 +1537,10 @@ def selftest() -> None:
        not check(f"[[item:{best['article_id']}]] 版型比較修身。", sn12, cards12)["ok"]
        and check(f"[[item:{best['article_id']}]] 版型比較修身。", sn12, cards12, allow_style=True)["ok"])
     fixed = autofix(f"推薦「{best['name']}」，很好看。它的版型很修身。", sn12, cards12)
+    # 同名的有好幾件（同款不同色）時，名稱對到清單裡排最前面那件。樣本是隨機抽的，所以要照規則算期望值
+    first_same = next(c["article_id"] for c in cards12 if c["name"].lower() == best["name"].lower())
     ok("autofix：名稱自動換成 [[item:編號]]、款式說法那句刪掉，修完通過檢核",
-       f"[[item:{best['article_id']}]]" in fixed and "修身" not in fixed and check(fixed, sn12, cards12)["ok"], fixed)
+       f"[[item:{first_same}]]" in fixed and "修身" not in fixed and check(fixed, sn12, cards12)["ok"], fixed)
     ok("問題 4：回覆直接寫商品名稱 → 擋下", not check(f"推薦 {best['name']}，很好看。", sn12, cards12)["ok"]
        if len(best["name"]) >= 4 else True)
     ok("「找到 13 件」（清單只有 12 件）→ 擋下；「這 12 件」→ 放行",
@@ -1571,15 +1651,15 @@ def selftest() -> None:
 def _print_turn(r: dict, verbose: bool) -> None:
     if verbose:
         ex = r["extraction"]
-        print(f"  ① 抽取 {ex['intent']} {json.dumps(ex.get('operations'), ensure_ascii=False)}")
-        print(f"  ② 改動 {r['changed']}" + (f"  拒絕 {[x['reason'] for x in r['rejected']]}" if r["rejected"] else ""))
-        print(f"  ③ 動作 {r['action']} {r['detail'] or ''}　"
-              f"耗時：抽取 {r['extract_ms']} ms、引擎 {r['engine_ms']} ms、回覆 {r['reply_ms']} ms"
+        print(f"  (1) understood: {ex['intent']} {json.dumps(ex.get('operations'), ensure_ascii=False)}")
+        print(f"  (2) changed: {r['changed']}" + (f"  rejected: {[x['reason'] for x in r['rejected']]}" if r["rejected"] else ""))
+        print(f"  (3) action: {r['action']} {r['detail'] or ''}  "
+              f"time: understand {r['extract_ms']} ms, engine {r['engine_ms']} ms, reply {r['reply_ms']} ms"
               + (f"  ⚠ {r['result']['error']}" if r["result"].get("error") else ""))
     print(f"\n{r['reply']}\n")
     if verbose:
-        flag = "" if r["checks"]["ok"] else f"  ⚠ 檢核：{r['checks']}"
-        print(f"  [{r['ms']} ms・${r['cost_usd']}・條件 {r['slots']}・追問 {r['followups']}]{flag}\n")
+        flag = "" if r["checks"]["ok"] else f"  ⚠ fact check: {r['checks']}"
+        print(f"  [{r['ms']} ms · ${r['cost_usd']} · criteria {r['slots']} · follow-ups {r['followups']}]{flag}\n")
 
 
 def main() -> None:
@@ -1617,10 +1697,11 @@ def main() -> None:
     agent = Agent(cid, client, effort=a.effort)
     if a.cmd == "once":
         return _print_turn(agent.turn(a.text), True)
-    print(f"{'會員' if cid else '訪客'}模式，模型 {MODEL}（effort {a.effort}）。空白行離開。\n")
+    print(f"{'Member' if cid else 'Guest'} mode, model {MODEL} (effort {a.effort}). "
+          "Type in English or Chinese; press Enter on an empty line to quit.\n")
     while True:
         try:
-            text = input("你：").strip()
+            text = input("You: ").strip()
         except EOFError:
             break
         if not text:
