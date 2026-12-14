@@ -305,7 +305,7 @@ LLM 每輪都會看到目前狀態，但**狀態的正本在程式裡**。這樣
 ```
 
 - **欄位一律存在**，不適用的是 `null`（例：訪客沒有 `history_match`；不是共購來的沒有 `copurchase`）。LLM 看到 null 就知道沒有這項證據。
-- **搜尋類結果用同一套欄位**：`sources` 是 `semantic`／`keyword`／`similar`／`same_product`，多一個 `match`（語意相似度、命中的關鍵字、參考商品），會員也有 `history_match`。
+- **搜尋類結果用同一套欄位**：`sources` 是 `semantic`／`keyword`／`similar`／`same_product`，多一個 `match`（語意檢索放 query_en，text 模式另附 cosine 相似度；hybrid 只放 query_en，因為 RRF 分數不是相似度；另有命中的關鍵字、參考商品），會員也有 `history_match`。
 - **共購證據補回了「跟哪一件一起買」**：召回時把共購分數加總掉了，`recommend()` 回傳前再查回來（不用重建資料表）。實測 251 件共購推薦裡 115 件的「一起買的」是**同款的另一個顏色**，所以多了 `same_product` 旗標，理由改說「你買過這款的其他顏色」。
 - **v0.5：recommend.py 用組員版、agent 不修改它。** 證據在 `agent._rec_evidence` 重建：來源、名次取自 `recommend.candidates()`（跟打分用的同一份候選池），個人化特徵取自 `recommend.features()`，補位依據查 `popular` 表。selftest 驗證重建的來源與 `recommend()` 回傳的一致。代價：拿不到模型分數（`model_score` 拿掉）；描述特徵（D18）改成向 recommend 多要 60 件再篩；上一輪「條件窄時用 ALS 補個人化候選」的改動不在組員版裡，**已撤回**（條件很窄時又會只剩熱銷補位，要的話跟組員提）。
 - **`reason` 由 `evidence` 組成**（`agent.reason_text`），所以理由裡的數字一定查得到出處。補位商品不再說「熱銷」：近期零銷量時只說「符合你的條件」。
