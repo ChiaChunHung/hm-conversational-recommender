@@ -55,7 +55,8 @@ is fixed automatically, rewritten once, or has the offending sentence removed.
   - `implicit`: ALS in candidate recall
   - `lightgbm` (ranking model), `xgboost` and `catboost` (ranking comparison only); on macOS,
     LightGBM needs `brew install libomp`
-  - `sentence-transformers`: product text vectors for semantic search
+  - `sentence-transformers`: product text vectors for semantic search (it also installs
+    `transformers`, which loads the CLIP model for the optional photo search)
   - `anthropic`: the conversation layer calls Claude
   - `matplotlib`, `ipykernel`: the exploration notebook
 
@@ -107,13 +108,15 @@ first three digits of the article id:
 data/images/010/0108775015.jpg      ← data/images/<first 3 digits>/<article_id>.jpg
 ```
 
-Nothing else reads the photos; recommendations and evaluation are the same without them. If the
-folder is missing, or a product has no photo (442 of the 105,542 products), the card shows a grey
-"No photo" box of the same size. Like the rest of the data, the photos are never committed.
+Apart from the cards, only the optional photo search reads them (`semantic.py build-images`,
+then `--mode image` or `--mode hybrid`); the default search, recommendations and evaluation are
+the same without them. If the folder is missing, or a product has no photo (442 of the 105,542
+products), the card shows a grey "No photo" box of the same size. Like the rest of the data, the
+photos are never committed.
 
 ## What `setup` builds
 
-`python main.py setup` runs six steps in order. Each runs in its own process and prints the
+`python main.py setup` runs seven steps in order. Each runs in its own process and prints the
 command, so any step can be rerun by hand. If a step fails, setup stops; run it again after the
 fix and it continues from that step.
 
@@ -125,6 +128,7 @@ fix and it continues from that step.
 | 4. Serving tables, "today" = 2020-09-23 (used in conversation) | `serving/serve_2020-09-23.duckdb` |
 | 5. Tables for the consistency check (2020-09-09) | `serving/serve_2020-09-09.duckdb` |
 | 6. Product text vectors (downloads the embedding model the first time) | `semantic/` |
+| 7. Optional: product photo vectors (downloads FashionCLIP, about 600 MB, the first time). Skipped when `data/images/` is missing | `semantic/` |
 
 Setup only checks whether the files exist, not whether they are up to date. After changing the
 price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py build`;
@@ -163,6 +167,7 @@ docstring of `recall.py` (glossary of metrics, open problems).
 ```bash
 python recommend.py demo CUSTOMER_ID --where '{"product_type": "Dress", "price_max": 30}'
 python semantic.py search "elegant midi dress in chiffon" --where '{"price_band": "low"}'
+python semantic.py search "floral summer dress" --mode hybrid   # text + photos; needs build-images
 python query_tools.py search --where '{"product_type": "Sweater", "colour": "Red"}'
 python query_tools.py details 0706016001
 

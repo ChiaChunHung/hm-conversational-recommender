@@ -86,6 +86,9 @@ def setup_steps() -> list[tuple[str, list[Path], list[str]]]:
         ("商品語意向量（語意搜尋、找相似商品用）",
          [semantic._vec_path(semantic.DEFAULT_MODEL)],
          ["semantic.py", "build"]),
+        ("商品照片向量（選用：語意搜尋的 image／hybrid 模式用，要有 data/images/）",
+         [semantic._vec_path(semantic.IMAGE_MODEL)],
+         ["semantic.py", "build-images"]),
     ]
 
 
@@ -96,6 +99,7 @@ def cmd_setup(argv: list[str]) -> None:
     要重做某一步，刪掉它的檔案再跑。只看檔案在不在，不看新舊：改了 recommend.py 或
     filters.py 的價格規則之後，推薦用的表要自己重建（recommend() 遇到對不上的表會直接
     報錯提醒）。最久的是候選池和第一次建語意向量（要下載模型）。
+    最後一步照片向量是選用的：沒有 data/images/ 就跳過，不算失敗。
     """
     steps = setup_steps()
     total = len(steps) + 1
@@ -105,6 +109,10 @@ def cmd_setup(argv: list[str]) -> None:
         print(f"\n[{i}/{total}] {name}", flush=True)
         if all(p.exists() for p in outputs):
             print("  跳過：已經建好")
+            continue
+        if args == ["semantic.py", "build-images"] and not dataset.IMAGES_DIR.is_dir():
+            # 照片要另外下載（約 29 GB），沒有的組員照樣能用，只是不能用看照片的檢索
+            print(f"  跳過：沒有照片資料夾 {dataset.IMAGES_DIR}（選用，見 README）")
             continue
         if _run(args) != 0:
             sys.exit(f"\n「{name}」失敗。後面的步驟要用到它，先停在這裡。")
