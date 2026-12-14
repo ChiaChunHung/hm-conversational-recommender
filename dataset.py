@@ -66,6 +66,14 @@ DATA_DIR = HERE.parent / "data"
 PARQUET_DIR = DATA_DIR / "parquet"
 CAND_DIR = DATA_DIR / "candidates"   # 召回產出的候選池，一週一個檔
 
+# 商品照片（Kaggle 另外提供的 images 壓縮檔，約 29 GB），放法照 Kaggle 原樣：
+#     images/<article_id 前 3 碼>/<article_id>.jpg     例：images/010/0108775015.jpg
+# 照片是**選配**：網頁聊天（app.py）拿來顯示商品卡照片，semantic.py build-images 拿來建照片向量
+# （hybrid 語意檢索）；推薦引擎不讀。
+# 整個資料夾不存在、或某件商品沒有照片（105,542 件裡有 442 件沒有）時，image_path() 回傳 None，
+# app.py 改畫灰色佔位框，程式照常運作。
+IMAGES_DIR = DATA_DIR / "images"
+
 # 三份來源檔，以及必須強制指定型別的欄位。
 #
 # article_id 長得像 "0108775015"，開頭有零；customer_id 是 64 字元雜湊。
@@ -124,6 +132,15 @@ def pop_start_for(test_start: str, days: int = POP_DAYS) -> str:
 
 # 保留週專用的那一個，先算好方便取用。其他週請改用 pop_start_for()。
 POP_START = pop_start_for(HOLDOUT_START)
+
+
+def image_path(article_id: str) -> Path | None:
+    """商品照片的路徑；沒有這張照片（或整個 images/ 不在）就回傳 None。
+
+    article_id 必須是 10 碼字串（含前導零），當成整數的話前 3 碼會對到錯的資料夾。
+    """
+    p = IMAGES_DIR / article_id[:3] / f"{article_id}.jpg"
+    return p if p.is_file() else None
 
 
 def check_data_dir() -> None:
