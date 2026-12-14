@@ -98,6 +98,19 @@ Keeping the data outside means git cannot see it, so it can never be pushed by m
 `git clean -xdf` cannot delete it. The programs check on start-up and stop with instructions if
 a file is missing or in the wrong place.
 
+**Product photos (optional, web chat only).** The web chat shows each product's photo on its
+card. The photos are not part of the three CSVs: download the `images` folder separately from the
+same Kaggle page (a large archive, about 29 GB) and put it in `data/` as it comes, one folder per
+first three digits of the article id:
+
+```
+data/images/010/0108775015.jpg      ← data/images/<first 3 digits>/<article_id>.jpg
+```
+
+Nothing else reads the photos; recommendations and evaluation are the same without them. If the
+folder is missing, or a product has no photo (442 of the 105,542 products), the card shows a grey
+"No photo" box of the same size. Like the rest of the data, the photos are never committed.
+
 ## What `setup` builds
 
 `python main.py setup` runs six steps in order. Each runs in its own process and prints the
