@@ -55,14 +55,16 @@
 
 商品描述只寫材質和剪裁，「極簡」「復古」「碎花感」這類風格常常沒寫，卻看得出來。
 所以另外用 CLIP（FashionCLIP，見 IMAGE_MODEL）把照片轉成向量；CLIP 把文字和圖片放在同一個
-空間，查詢句用它的文字那一半轉，就能直接跟照片比。照片沒下載的組員不用建，預設仍是 "text"。
-照片向量放在 data/semantic/<模型>__images.parquet。
+空間，查詢句用它的文字那一半轉，就能直接跟照片比。照片向量放在 data/semantic/<模型>__images.parquet。
+對話助理預設用 "hybrid"（理由見 DEFAULT_MODE）；照片沒下載、沒建照片向量的組員不用做什麼，
+會自動退回 "text"，印一行說明。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import shutil
+import sys
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -97,9 +99,19 @@ VEC_DIR = dataset.DATA_DIR / "semantic"
 IMAGE_MODELS = ("patrickjohncyh/fashion-clip",)
 IMAGE_MODEL = IMAGE_MODELS[0]
 
-# 檢索方式，見 semantic_search()。預設 "text"，要不要換成 "hybrid" 等驗收結果再決定。
+# 檢索方式，見 semantic_search()。
 MODES = ("text", "image", "hybrid")
 RRF_K = 60
+
+# 沒指定 mode 時用哪一種（對話助理就是這樣呼叫）。2026-12-14 用 eval_semantic.py 驗收，
+# 20 個情境 × 前 12 件，相關率：
+#              原句     改寫後
+#   text      60.8%    90.0%
+#   image     62.5%    82.9%
+#   hybrid    65.4%    90.0%
+# 對話助理送出的一定是改寫後的查詢：hybrid 跟 text 一樣，原句 hybrid 較高，所以預設 hybrid。
+# 這台電腦沒有照片或照片向量時自動退回 text，見 _default_mode()。
+DEFAULT_MODE = "hybrid"
 
 
 def _vec_path(model: str):
@@ -397,9 +409,49 @@ def _image_vec(model: str, image_model: str) -> int:
     return _img_dims[(model, image_model)]
 
 
+_mode_ready: dict[str, str] = {}
+
+
+def _default_mode(image_model: str = IMAGE_MODEL) -> str:
+    """mode 沒指定時實際用哪一種：DEFAULT_MODE，但這台電腦用不了照片時退回 "text"。
+
+    照片資料夾、照片向量要另外下載和建（見 README），CLIP 模型第一次用要下載，
+    缺任何一樣都退回 text，印一行說明（每個程式只印一次），不讓對話因此中斷。
+    明確指定 mode="image"/"hybrid" 時不退回，缺東西就照常報錯，驗收才不會默默量成 text。
+    """
+    if DEFAULT_MODE == "text":
+        return "text"
+    if image_model not in _mode_ready:
+        why = None
+        if not dataset.IMAGES_DIR.is_dir():
+            why = f"沒有照片資料夾 {dataset.IMAGES_DIR}"
+        elif not _vec_path(image_model).exists():
+            why = f"沒有照片向量 {_vec_path(image_model)}（python semantic.py build-images）"
+        else:
+            try:
+                _clip(image_model)
+            except (OSError, ImportError, RuntimeError) as e:
+                why = f"載入不了 {image_model}（{type(e).__name__}）"
+        if why:
+            print(f"語意檢索改用 text 模式：{why}", file=sys.stderr, flush=True)
+        _mode_ready[image_model] = "text" if why else DEFAULT_MODE
+    return _mode_ready[image_model]
+
+
+def warm(model: str = DEFAULT_MODEL, image_model: str = IMAGE_MODEL) -> str:
+    """先把預設模式要用的模型和向量載好，回傳會用的模式。網頁版啟動時呼叫，
+    第一個問題就不用等載入。向量沒建時不報錯：對話時語意檢索自己會改走備援。"""
+    mode = _default_mode(image_model)
+    try:
+        semantic_search("dress", k=1, model=model, mode=mode, image_model=image_model)
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        pass
+    return mode
+
+
 def semantic_search(query_text: str, constraints: dict | None = None, k: int = 12,
                     one_per_product: bool = True, model: str = DEFAULT_MODEL,
-                    mode: str = "text", image_model: str = IMAGE_MODEL) -> list[dict]:
+                    mode: str | None = None, image_model: str = IMAGE_MODEL) -> list[dict]:
     """找出意思最接近 query_text 的 k 件商品。
 
     query_text   **要是改寫過的英文**，見檔案開頭第 1 點
@@ -407,9 +459,10 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
     one_per_product
                  同款只留最像的那個顏色，預設開。不開的話前 12 名可能是同一件洋裝的
                  12 種顏色。使用者指定的顏色在 constraints 先篩，不受影響
-    mode         "text"   跟商品文字比（預設，原本的做法）
+    mode         "text"   跟商品文字比（原本的做法）
                  "image"  跟商品照片比（CLIP）。沒照片的商品不會出現
                  "hybrid" 兩邊各排一次名，再用 RRF 合成一個排名
+                 None     用 DEFAULT_MODE（目前是 hybrid）；用不了照片時退回 text
 
     為什麼要看照片：商品描述只寫材質和剪裁，「極簡」「復古」「碎花感」這類風格常常沒寫，
     但照片看得出來。文字和照片各有擅長，所以 hybrid 兩邊都用。
@@ -423,11 +476,14 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
     約略價格、價格帶，見 query_tools.py 開頭）加上相似度。
     多帶名稱、類型和價格，LLM 寫回覆時可以直接引用，不用再查一次。
     similarity 是排序用的分數：text、image 是 cosine 相似度；hybrid 是 RRF 分數
-    （約 0.01–0.03，跟 cosine 不能比）。
+    （約 0.01–0.03，跟 cosine 不能比）。score_type 註明是哪一種（"cosine" 或 "rrf"），
+    呼叫端拿分數給人或 LLM 看之前要先看這欄。
 
     條件太嚴時回傳會少於 k 件，甚至是空的。呼叫端要自己看長度；
     要不要放寬條件或追問使用者，是對話 LLM 的決定，不在這裡處理。
     """
+    if mode is None:
+        mode = _default_mode(image_model)
     if mode not in MODES:
         raise ValueError(f"mode 只能是 {list(MODES)}，收到 {mode!r}")
     if mode == "hybrid":
@@ -455,16 +511,17 @@ def semantic_search(query_text: str, constraints: dict | None = None, k: int = 1
         ORDER BY similarity DESC, a.article_id
         LIMIT {int(k)}
     """, [q.tolist()] + params).fetchall()
-    return _rows_out(rows, 4)
+    return _rows_out(rows, 4, "cosine")
 
 
-def _rows_out(rows: list, digits: int) -> list[dict]:
+def _rows_out(rows: list, digits: int, score_type: str) -> list[dict]:
     # 欄位名稱與 query_tools.search_catalog、get_item_details 相同
     cols = ["article_id", "name", "product_type", "product_group", "colour",
             "index_group", "approx_price", "price_band", "similarity"]
     out = [dict(zip(cols, r)) for r in rows]
     for r in out:
         r["similarity"] = round(r["similarity"], digits)
+        r["score_type"] = score_type
     return out
 
 
@@ -505,7 +562,7 @@ def _hybrid_search(query_text: str, constraints: dict | None, k: int, one_per_pr
         ORDER BY similarity DESC, c.article_id
         LIMIT {int(k)}
     """, params + [qt.tolist(), qi.tolist()]).fetchall()
-    return _rows_out(rows, 6)
+    return _rows_out(rows, 6, "rrf")
 
 
 def main() -> None:
@@ -521,8 +578,9 @@ def main() -> None:
     s.add_argument("--where", default=None, help='條件表格的 JSON，例如 \'{"colour_exclude": "Black"}\'')
     s.add_argument("-k", type=int, default=12)
     s.add_argument("--model", default=DEFAULT_MODEL, choices=list(MODELS))
-    s.add_argument("--mode", default="text", choices=list(MODES),
-                   help="text 比商品文字（預設）、image 比照片、hybrid 兩者合併")
+    s.add_argument("--mode", default=None, choices=list(MODES),
+                   help=f"text 比商品文字、image 比照片、hybrid 兩者合併；不填用預設 {DEFAULT_MODE}"
+                        "（用不了照片時退回 text）")
 
     bi = sub.add_parser("build-images", help="把商品照片轉成向量（選用，要有 data/images/）")
     bi.add_argument("--model", default=IMAGE_MODEL, choices=list(IMAGE_MODELS))
@@ -538,7 +596,7 @@ def main() -> None:
                                model=a.model, mode=a.mode)
         for i, r in enumerate(rows, 1):
             price = f"約 €{r['approx_price']:.2f}" if r["approx_price"] is not None else "價格未知"
-            sim = f"{r['similarity']:.4f}" if a.mode == "hybrid" else f"{r['similarity']:.3f}"
+            sim = f"{r['similarity']:.4f}" if r["score_type"] == "rrf" else f"{r['similarity']:.3f}"
             print(f"{i:>2}. {sim}  {r['article_id']}  {r['product_type']:<14} "
                   f"{r['colour']:<10} {r['index_group']:<14} {price:>10} "
                   f"{r['price_band'] or '—':<4}  {r['name']}")

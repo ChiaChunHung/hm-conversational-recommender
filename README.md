@@ -108,11 +108,30 @@ first three digits of the article id:
 data/images/010/0108775015.jpg      ← data/images/<first 3 digits>/<article_id>.jpg
 ```
 
-Apart from the cards, only the optional photo search reads them (`semantic.py build-images`,
-then `--mode image` or `--mode hybrid`); the default search, recommendations and evaluation are
-the same without them. If the folder is missing, or a product has no photo (442 of the 105,542
-products), the card shows a grey "No photo" box of the same size. Like the rest of the data, the
-photos are never committed.
+Apart from the cards, the photos are used by the photo search below. Recommendations and the
+other evaluations are the same without them. If the folder is missing, or a product has no photo
+(442 of the 105,542 products), the card shows a grey "No photo" box of the same size. Like the
+rest of the data, the photos are never committed.
+
+**Photo search (optional).** Product descriptions mostly cover fabric and cut, so styles such as
+"minimalist", "vintage" or "floral" are often missing from the text but visible in the photo.
+`semantic.py` therefore also turns each product photo into a vector with
+[FashionCLIP](https://huggingface.co/patrickjohncyh/fashion-clip) (`patrickjohncyh/fashion-clip`,
+a CLIP model fine-tuned on fashion products; about 600 MB, downloaded to `~/.cache/huggingface`
+the first time). Build the vectors with `python semantic.py build-images` (about 5 minutes on an
+M4 Pro), or let `python main.py setup` do it as its optional step 7. They are stored outside the
+repo in `data/semantic/patrickjohncyh__fashion-clip__images.parquet` (105,100 products, about
+200 MB). `semantic_search` has three modes:
+
+- `text`: compares the query with the product text (the original method)
+- `image`: compares the query with the product photos; products without a photo cannot appear
+- `hybrid`: ranks the products both ways and merges the two rankings with Reciprocal Rank Fusion
+  (each product scores 1/(60 + text rank) + 1/(60 + photo rank), so products ranked high by both
+  come first)
+
+The assistant uses `hybrid` (see the results below). If `data/images/`, the photo vectors or the
+FashionCLIP model are missing, it switches to `text` and prints one line saying why; nothing else
+changes. Try a mode by hand with `python semantic.py search "..." --mode image`.
 
 ## What `setup` builds
 
@@ -150,7 +169,7 @@ price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py
 | `recommend.py` | `recommend(customer, criteria)`: top 12 for one customer with reasons. `demo` to try, `check` for consistency with offline evaluation and latency |
 | `filters.py` | The shared criteria form (department, category, colour, excluded colours, `price_max` in EUR, price band) and the price rule, used by all tools |
 | `query_tools.py` | `search_catalog` (criteria + product-name keywords) and `get_item_details` (details and other colours) |
-| `semantic.py` | `semantic_search`: products closest in meaning to a description |
+| `semantic.py` | `semantic_search`: products closest in meaning to a description, by product text, photo, or both |
 | `eval_semantic.py` | Semantic search acceptance test: relevance on occasion queries |
 | `agent.py` | Conversation layer: dialogue state, follow-up policy, engine calls, replies. Spec and acceptance criteria in `docs/agent_spec.md` |
 | `fact_checker.py` | Checks every reply: product IDs, numbers, "best-selling", trends, price bands and style claims must have evidence. Also computes the hallucination rate |
@@ -167,7 +186,7 @@ docstring of `recall.py` (glossary of metrics, open problems).
 ```bash
 python recommend.py demo CUSTOMER_ID --where '{"product_type": "Dress", "price_max": 30}'
 python semantic.py search "elegant midi dress in chiffon" --where '{"price_band": "low"}'
-python semantic.py search "floral summer dress" --mode hybrid   # text + photos; needs build-images
+python semantic.py search "floral summer dress" --mode text     # text only; the default is hybrid
 python query_tools.py search --where '{"product_type": "Sweater", "colour": "Red"}'
 python query_tools.py details 0706016001
 
@@ -216,16 +235,32 @@ figure or trend that the evidence does not support, and another 10–13% mention
 without a product description to back it. All of these are fixed, rewritten or removed before
 the reply is shown. An evaluation run of 40 sentences costs about US$0.02.
 
-Semantic search: 90.0% of results judged relevant on occasion queries ("for a wedding",
-"for camping") when the LLM first rewrites the request into English product language, versus
-60.8% with the raw sentence.
+Semantic search: share of the top 12 results judged relevant on 20 occasion queries ("for a
+wedding", "for camping"), each asked as the raw sentence and as the LLM's rewrite into English
+product language (`python eval_semantic.py score --mode all`). As before, each (occasion, product)
+pair was labelled by an independent agent that saw only the occasion and the product text, not
+the mode or the query; photo and hybrid results were labelled on 2026-12-14.
+
+| Mode | Raw sentence | Rewritten (what the assistant sends) |
+|---|---|---|
+| `text` | 60.8% | 90.0% |
+| `image` | 62.5% | 82.9% |
+| `hybrid` (default) | 65.4% | 90.0% |
+
+Hybrid ties text on rewritten queries and is higher on raw sentences, so it is the default; photo
+only is lower on rewritten queries. The labeller sees product text but not the photo, so a style
+visible only in the photo (for example a floral print described as "All over pattern") may be
+under-counted for `image` and `hybrid`.
 
 ## Known limitations
 
 - **Response time.** p95 meets the 5 s target (4.2–4.8 s), but with little margin. The median
   is about 2.6 s, mostly the two LLM calls; the engine usually answers in under 0.3 s. The slowest
   replies (about 8.6 s) are the first description search after start-up, which loads the
-  embedding model; warming it up when the chat starts would remove that wait.
+  embedding model. These timings were measured with text-only search. With `hybrid`, loading both
+  models takes about 8 s on the first search, and a warm search takes about 0.2 s (p95 about
+  0.3 s, versus 0.2 s for text). The web chat now loads the models at start-up; `main.py chat`
+  and `agent.py once` still load them on the first description search.
 - **Not yet done:** the human evaluation (10 people × 5 scenarios) and the 300 simulated
   conversations planned in the proposal; the "two-stage engine + conversation" (B3) offline
   comparison.

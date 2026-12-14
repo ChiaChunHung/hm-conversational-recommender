@@ -27,6 +27,7 @@
 
     run 和 score 都可以加 --mode image 或 --mode hybrid（見 semantic.semantic_search），
     不加就是 text，跟原本一樣。每種模式的結果各存一個檔在 runs/，score 照模式分開算。
+    python eval_semantic.py score --mode all  三種模式各算一次，最後列一張 模式 × 版本 的總表
 
 所有檔案放在 repo 外面的 data/semantic/eval/。
 
@@ -185,7 +186,23 @@ def run(model: str = semantic.DEFAULT_MODEL, mode: str = "text") -> None:
 
 
 def score(model: str = semantic.DEFAULT_MODEL, mode: str = "text") -> pd.DataFrame:
-    """每個情境、每個版本的相關率（前 12 件裡相關的比例），以及兩個版本的平均。"""
+    """每個情境、每個版本的相關率（前 12 件裡相關的比例），以及兩個版本的平均。
+
+    mode="all"：三種模式各算一次（沒跑過的跳過），最後列 模式 × 版本 的平均相關率總表。
+    """
+    if mode == "all":
+        summary = {}
+        for m in semantic.MODES:
+            if not _run_path(model, m).exists():
+                print(f"== {m}：還沒跑過（python eval_semantic.py run --mode {m}），跳過\n")
+                continue
+            print(f"== {m}")
+            summary[m] = score(model, m).mean()
+            print()
+        table = pd.DataFrame(summary).T[list(VERSIONS)]
+        print("平均相關率（模式 × 版本）")
+        print(table.map(lambda x: f"{x:.1%}").to_string())
+        return table
     runs = pd.read_csv(_run_path(model, mode), dtype={"article_id": str})
     lab = _labels()
     m = runs.merge(lab[["scenario_id", "article_id", "relevant"]], how="left")
@@ -244,7 +261,8 @@ def main() -> None:
     for name in ("run", "score"):
         sp = sub.add_parser(name)
         sp.add_argument("--model", default=semantic.DEFAULT_MODEL, choices=list(semantic.MODELS))
-        sp.add_argument("--mode", default="text", choices=list(semantic.MODES))
+        sp.add_argument("--mode", default="text",
+                        choices=list(semantic.MODES) + (["all"] if name == "score" else []))
     sp = sub.add_parser("review")
     sp.add_argument("-n", type=int, default=40)
     sub.add_parser("agree")

@@ -41,6 +41,21 @@ if client is None:
              "and restart.")
     st.stop()
 
+
+@st.cache_resource(show_spinner="Loading the search models…")
+def warm_search() -> None:
+    """Load the description and photo search models once at start-up (about 8 s on an M4 Pro),
+    so the first question does not wait for them. Without the search vectors the assistant falls
+    back on its own (see agent.run_semantic), so nothing is required here."""
+    try:
+        import semantic
+    except ModuleNotFoundError:
+        return
+    semantic.warm()
+
+
+warm_search()
+
 if "agent" not in st.session_state:
     st.session_state.agent = A.Agent(member, client)
     st.session_state.messages = []

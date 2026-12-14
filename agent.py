@@ -720,7 +720,8 @@ def _semantic():
 
 
 def run_semantic(req: dict) -> dict:
-    """語意檢索（semantic.py）；向量沒建時改走推薦引擎，並在 fallback 欄位註明。"""
+    """語意檢索（semantic.py，模式用 semantic.DEFAULT_MODE；用不了照片時它自己退回 text）；
+    向量沒建時改走推薦引擎，並在 fallback 欄位註明。"""
     try:
         sem = _semantic()
         extra = bool(req["text_attrs"] or req["text_exclude"])
@@ -733,7 +734,10 @@ def run_semantic(req: dict) -> dict:
                            "(the style in your description was not used this time)")
         return out
     ids = _text_keep([h["article_id"] for h in hits], req)[:K]
-    sim = {h["article_id"]: {"query_en": req["query_en"], "similarity": h["similarity"]} for h in hits}
+    # hybrid 的分數是 RRF（約 0.01–0.03），不是相似度，給 LLM 看可能被寫成「3% 相符」，所以不放；
+    # 卡片順序本身就是排名
+    sim = {h["article_id"]: {"query_en": req["query_en"], "similarity": h["similarity"]}
+           if h.get("score_type", "cosine") == "cosine" else {"query_en": req["query_en"]} for h in hits}
     return {"items": _items(ids, "Close to what you described" + _matches(req, _cond_text(req)),
                             req, "semantic", sim),
             "note": _note(len(ids), "semantic")}
