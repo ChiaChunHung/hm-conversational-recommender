@@ -58,6 +58,12 @@ is fixed automatically, rewritten once, or has the offending sentence removed.
   - `sentence-transformers`: product text vectors for semantic search
   - `anthropic`: the conversation layer calls Claude
   - `matplotlib`, `ipykernel`: the exploration notebook
+  - `streamlit`: the web chat (`app.py`)
+  - `pillow`: product photos on the web chat cards; `transformers`: used by
+    `sentence-transformers` and by the optional photo search. Both are pinned to the tested versions.
+
+Already have a `.venv` from before 12-14? Run `pip install -r requirements.txt` again to get
+`streamlit` and the new pins.
 
 Install into a virtual environment, not the global Python:
 
