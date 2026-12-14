@@ -110,11 +110,16 @@ def cmd_setup(argv: list[str]) -> None:
         if all(p.exists() for p in outputs):
             print("  跳過：已經建好")
             continue
-        if args == ["semantic.py", "build-images"] and not dataset.IMAGES_DIR.is_dir():
+        optional = args == ["semantic.py", "build-images"]
+        if optional and not dataset.IMAGES_DIR.is_dir():
             # 照片要另外下載（約 29 GB），沒有的組員照樣能用，只是不能用看照片的檢索
             print(f"  跳過：沒有照片資料夾 {dataset.IMAGES_DIR}（選用，見 README）")
             continue
         if _run(args) != 0:
+            if optional:
+                # 選用步驟失敗（例如沒網路下載 FashionCLIP）：對話照樣能用，語意檢索自動改用 text
+                print(f"  警告：「{name}」失敗，先略過。對話照樣能用，語意檢索會改用純文字。")
+                continue
             sys.exit(f"\n「{name}」失敗。後面的步驟要用到它，先停在這裡。")
     print("\n全部建好了。接著：python main.py check 檢查，python main.py chat 開始對話。")
 

@@ -65,6 +65,8 @@ import sys
 import time
 from pathlib import Path
 
+import duckdb
+
 import dataset
 import filters
 from fact_checker import autofix, check, hallucination_rate, render, strip_violations
@@ -726,7 +728,8 @@ def run_semantic(req: dict) -> dict:
         sem = _semantic()
         extra = bool(req["text_attrs"] or req["text_exclude"])
         hits = sem.semantic_search(req["query_en"], req["filters"], k=K * 5 if extra else K)
-    except (RuntimeError, FileNotFoundError, ModuleNotFoundError, OSError):
+    except (RuntimeError, FileNotFoundError, ModuleNotFoundError, OSError, duckdb.Error):
+        # duckdb.Error：向量檔壞掉（例如只複製了一半）時讀檔會丟這個，一樣改走備援。
         # 備援走推薦引擎：照樣套硬性條件，依個人化分數（訪客是熱銷）排。不用關鍵字硬比對：
         # 「black dress」要求名稱同時有兩個字，會把大部分黑色洋裝漏掉
         out = run_recommend(req)

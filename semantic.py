@@ -12,7 +12,8 @@
     對話 LLM 呼叫這個工具前，要先改寫成商品描述會用的英文字，例如
         「朋友婚禮要穿的」→ "elegant midi dress in chiffon or satin, flowy"
     改寫規則：寫商品描述會出現的材質、剪裁、風格，不寫場合本身。提示詞在 W9 定稿；
-    改寫有沒有用，eval_semantic.py 量過（原句相關率 60.8%，改寫後 90.0%）。
+    改寫有沒有用，eval_semantic.py 量過（text 模式：原句相關率 60.8%，改寫後 90.0%；
+    預設的 hybrid：原句 65.4%，改寫後 90.0%，見 DEFAULT_MODE）。
 
  2. **價格走條件表格，不要寫進查詢句。** 商品文字裡沒有價格，寫了也比對不到。
     「30 歐元以內」填 price_max=30、「平價」填 price_band="low"，規則見 filters.py。
@@ -292,8 +293,11 @@ def build_image_index(image_model: str = IMAGE_MODEL, rebuild: bool = False,
         return
     path = _vec_path(image_model)
     if path.exists() and not rebuild:
-        print(f"  跳過：{path.name} 已存在（{path.stat().st_size / 1e6:.0f} MB）")
-        return
+        if _vec_readable(path):
+            print(f"  跳過：{path.name} 已存在（{path.stat().st_size / 1e6:.0f} MB）")
+            return
+        print(f"  {path.name} 讀不了（可能只複製了一半），重建")
+        path.unlink()
     parts = path.with_name(path.stem + ".parts")
     if rebuild:
         shutil.rmtree(parts, ignore_errors=True)
@@ -358,8 +362,11 @@ def build_image_index(image_model: str = IMAGE_MODEL, rebuild: bool = False,
     if n_bad:
         print(f"  {len(n_bad)} 張讀不了，沒有向量（例如 {n_bad[0]}）；要重試請加 --rebuild")
 
+    # 先寫到 .tmp 再改名：合併到一半被中斷，也不會留下一個看起來「已經建好」的壞檔
+    tmp = path.with_name(path.name + ".tmp")
     con.execute(f"COPY (SELECT article_id, v FROM read_parquet('{parts}/part-*.parquet') "
-                f"ORDER BY article_id) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+                f"ORDER BY article_id) TO '{tmp}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+    tmp.rename(path)
     shutil.rmtree(parts)
     n = con.execute(f"SELECT count(*) FROM read_parquet('{path}')").fetchone()[0]
     print(f"  寫入 {path}（{n:,} 件，{path.stat().st_size / 1e6:.0f} MB）")
@@ -409,6 +416,15 @@ def _image_vec(model: str, image_model: str) -> int:
     return _img_dims[(model, image_model)]
 
 
+def _vec_readable(path) -> bool:
+    """向量檔真的讀得動才算數。只看檔案在不在不夠：複製一半或寫一半的 Parquet 也「存在」。"""
+    try:
+        duckdb.sql(f"SELECT count(*) FROM read_parquet('{path}')").fetchone()
+        return True
+    except duckdb.Error:
+        return False
+
+
 _mode_ready: dict[str, str] = {}
 
 
@@ -427,6 +443,8 @@ def _default_mode(image_model: str = IMAGE_MODEL) -> str:
             why = f"沒有照片資料夾 {dataset.IMAGES_DIR}"
         elif not _vec_path(image_model).exists():
             why = f"沒有照片向量 {_vec_path(image_model)}（python semantic.py build-images）"
+        elif not _vec_readable(_vec_path(image_model)):
+            why = f"照片向量讀不了 {_vec_path(image_model)}（重跑 python semantic.py build-images）"
         else:
             try:
                 _clip(image_model)
@@ -444,7 +462,7 @@ def warm(model: str = DEFAULT_MODEL, image_model: str = IMAGE_MODEL) -> str:
     mode = _default_mode(image_model)
     try:
         semantic_search("dress", k=1, model=model, mode=mode, image_model=image_model)
-    except (FileNotFoundError, ModuleNotFoundError, OSError):
+    except (FileNotFoundError, ModuleNotFoundError, OSError, duckdb.Error):
         pass
     return mode
 

@@ -99,7 +99,7 @@ Keeping the data outside means git cannot see it, so it can never be pushed by m
 `git clean -xdf` cannot delete it. The programs check on start-up and stop with instructions if
 a file is missing or in the wrong place.
 
-**Product photos (optional, web chat only).** The web chat shows each product's photo on its
+**Product photos (optional: web chat cards and photo search).** The web chat shows each product's photo on its
 card. The photos are not part of the three CSVs: download the `images` folder separately from the
 same Kaggle page (a large archive, about 29 GB) and put it in `data/` as it comes, one folder per
 first three digits of the article id:
