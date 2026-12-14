@@ -18,6 +18,7 @@ python main.py check                  # all automated checks that need no API ke
 cp .env.example .env                  # then put your ANTHROPIC_API_KEY in .env (never committed)
 python main.py chat --customer demo   # talk to the assistant as a returning customer
 python main.py chat                   # ... or as a first-time visitor
+streamlit run app.py -- --member      # the same assistant in a web chat (drop --member for a visitor)
 ```
 
 Try, for example: *"Find me a dress under 30 euros for an outdoor wedding"*, then *"white ones
@@ -208,8 +209,8 @@ Semantic search: 90.0% of results judged relevant on occasion queries ("for a we
   replies (about 8.6 s) are the first description search after start-up, which loads the
   embedding model; warming it up when the chat starts would remove that wait.
 - **Not yet done:** the human evaluation (10 people × 5 scenarios) and the 300 simulated
-  conversations planned in the proposal; a web chat interface (the assistant runs in the
-  terminal for now); the "two-stage engine + conversation" (B3) offline comparison.
+  conversations planned in the proposal; the "two-stage engine + conversation" (B3) offline
+  comparison.
 - **Descriptions do not change personalised ranking.** `recommend()` uses hard criteria only.
   When the customer describes an occasion or style, the assistant routes the request to
   semantic search instead, so a description is used, but not together with purchase history.
