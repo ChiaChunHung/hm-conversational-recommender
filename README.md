@@ -177,10 +177,12 @@ price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py
 | `query_tools.py` | `search_catalog` (criteria + product-name keywords) and `get_item_details` (details and other colours) |
 | `semantic.py` | `semantic_search`: products closest in meaning to a description, by product text, photo, or both |
 | `eval_semantic.py` | Semantic search acceptance test: relevance on occasion queries |
+| `app.py` | Web chat (Streamlit): `streamlit run app.py`, add `-- --member` to chat as a returning customer |
 | `agent.py` | Conversation layer: dialogue state, follow-up policy, engine calls, replies. Spec and acceptance criteria in `docs/agent_spec.md` |
 | `fact_checker.py` | Checks every reply: product IDs, numbers, "best-selling", trends, price bands and style claims must have evidence. Also computes the hallucination rate |
 | `fact_checker_checks.py` | Automated checks for the fact checker (no data or API key needed) |
 | `eval/` | Conversation test sets: `routing_cases.jsonl` (60 sentences used during development), `routing_holdout.jsonl` (40 held-out sentences never used to tune the prompts), `bdd_cases.json` (behaviour criteria), `scenarios.json` (14 multi-turn scripts); all in English |
+| `eval_simulated.py` | Simulated-customer evaluation: does the conversation make recommendations more accurate (B3 vs B2 vs B2+); results in `docs/simulated_dialogue_eval.md` |
 | `eda.ipynb` | Data exploration behind the modelling decisions |
 
 Code comments and module docstrings are in Traditional Chinese; the README, the assistant and
@@ -267,9 +269,9 @@ under-counted for `image` and `hybrid`.
   models takes about 8 s on the first search, and a warm search takes about 0.2 s (p95 about
   0.3 s, versus 0.2 s for text). The web chat now loads the models at start-up; `main.py chat`
   and `agent.py once` still load them on the first description search.
-- **Not yet done:** the human evaluation (10 people × 5 scenarios) and the 300 simulated
-  conversations planned in the proposal; the "two-stage engine + conversation" (B3) offline
-  comparison.
+- **Not yet done:** the human evaluation (10 people × 5 scenarios) and the A/B test design. The
+  simulated evaluation ran 100 of the 300 conversations planned in the proposal (B3 56% vs B2 7%,
+  see `docs/simulated_dialogue_eval.md`).
 - **Descriptions do not change personalised ranking.** `recommend()` uses hard criteria only.
   When the customer describes an occasion or style, the assistant routes the request to
   semantic search instead, so a description is used, but not together with purchase history.
