@@ -7,6 +7,7 @@ H&M 對話式推薦系統 — 專案入口。
     python main.py setup              從原始 CSV 一路建到可以對話（做過的步驟會跳過）
     python main.py check              跑所有不需要 API 金鑰的自動檢查
     python main.py chat [--customer demo]   在終端機跟購物助理對話（需要 .env 的金鑰）
+    streamlit run app.py [-- --member]      網頁版對話（需要 .env 的金鑰）
 
     python main.py build              需要時轉檔 CSV → Parquet（setup 的第一步）
     python main.py build --rebuild    強制重新轉檔
@@ -35,6 +36,7 @@ USAGE = """用法：
     python main.py setup                    從原始 CSV 一路建到可以對話
     python main.py check                    跑所有不需要 API 金鑰的自動檢查
     python main.py chat [--customer demo]   跟購物助理對話（需要 .env 的 ANTHROPIC_API_KEY）
+    streamlit run app.py [-- --member]      網頁版對話（不是 main.py 的指令，直接在終端機打）
     python main.py build [--rebuild]        只把 CSV 轉成 Parquet
 
 資料探索統計請開 eda.ipynb。
