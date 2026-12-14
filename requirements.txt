@@ -9,4 +9,5 @@ numpy==2.5.3
 pandas==3.0.6
 scipy==1.18.1
 sentence-transformers==6.1.0
+streamlit==1.50.0
 xgboost==3.4.1
