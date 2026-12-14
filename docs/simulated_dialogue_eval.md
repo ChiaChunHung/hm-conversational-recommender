@@ -5,6 +5,9 @@ Run: 2026-12-13, 100 conversations, `python eval_simulated.py --n 100 --seed 585
 
 ## Setup
 
+- **Description search was text-only.** This run used text-mode semantic search, before photo
+  + text (hybrid) became the default on the photo-search branch. A re-run on a machine with
+  `data/images` and the photo vectors would use hybrid, so its numbers may differ.
 - **No peeking.** The engine, search tools and assistant all use the data as of 2020-09-16, so
   they cannot see any purchase from the hold-out week (2020-09-16 to 09-22).
 - **Sample.** 100 random customers who bought something in the hold-out week and had bought

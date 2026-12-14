@@ -68,7 +68,8 @@ CAND_DIR = DATA_DIR / "candidates"   # 召回產出的候選池，一週一個�
 
 # 商品照片（Kaggle 另外提供的 images 壓縮檔，約 29 GB），放法照 Kaggle 原樣：
 #     images/<article_id 前 3 碼>/<article_id>.jpg     例：images/010/0108775015.jpg
-# 照片是**選配**：只有網頁聊天（app.py）拿來顯示，推薦與評估都不讀。
+# 照片是**選配**：網頁聊天（app.py）拿來顯示商品卡照片，semantic.py build-images 拿來建照片向量
+# （hybrid 語意檢索）；推薦引擎不讀。
 # 整個資料夾不存在、或某件商品沒有照片（105,542 件裡有 442 件沒有）時，image_path() 回傳 None，
 # app.py 改畫灰色佔位框，程式照常運作。
 IMAGES_DIR = DATA_DIR / "images"

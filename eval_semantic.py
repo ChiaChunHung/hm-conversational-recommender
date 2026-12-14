@@ -25,6 +25,10 @@
     （使用者在 review.csv 的 your_label 欄填 1 或 0）
     python eval_semantic.py agree            算使用者和 agent 的一致率
 
+    run 和 score 都可以加 --mode image 或 --mode hybrid（見 semantic.semantic_search），
+    不加就是 text，跟原本一樣。每種模式的結果各存一個檔在 runs/，score 照模式分開算。
+    python eval_semantic.py score --mode all  三種模式各算一次，最後列一張 模式 × 版本 的總表
+
 所有檔案放在 repo 外面的 data/semantic/eval/。
 
 **labels.csv 的格式**：scenario_id, article_id, relevant（1 或 0）, reason（一句話）
@@ -118,8 +122,12 @@ SCENARIOS = [
 VERSIONS = ("raw", "rewritten")
 
 
-def _run_path(model: str):
-    return EVAL_DIR / "runs" / (model.replace("/", "__") + ".csv")
+def _run_path(model: str, mode: str = "text", image_model: str = semantic.IMAGE_MODEL):
+    """一種檢索方式一個結果檔。text 沿用原本的檔名；image 只用照片模型；hybrid 兩個都用。"""
+    name = {"text": model,
+            "image": f"{image_model}__image",
+            "hybrid": f"{model}__{image_model}__hybrid"}[mode]
+    return EVAL_DIR / "runs" / (name.replace("/", "__") + ".csv")
 
 
 def _labels() -> pd.DataFrame:
@@ -129,24 +137,29 @@ def _labels() -> pd.DataFrame:
     return pd.DataFrame(columns=["scenario_id", "article_id", "relevant", "reason"])
 
 
-def run(model: str = semantic.DEFAULT_MODEL) -> None:
+def run(model: str = semantic.DEFAULT_MODEL, mode: str = "text") -> None:
     """跑全部查詢，存下結果，並產生「還沒標過的 (情境, 商品)」待標記清單。
 
-    待標記清單刻意不含模型與版本，順序也打亂，標記者看不出商品是哪個查詢找到的。
+    待標記清單刻意不含模型、模式與版本，順序也打亂，標記者看不出商品是哪個查詢找到的。
+    清單取 runs/ 裡**所有**結果檔還沒標過的部分，所以接連跑好幾種模式時，
+    後跑的不會把先跑的還沒標的蓋掉。
     """
     rows = []
     for s in SCENARIOS:
         for ver in VERSIONS:
             for rank, r in enumerate(semantic.semantic_search(
-                    s[ver], s["constraints"], k=K, model=model), 1):
+                    s[ver], s["constraints"], k=K, model=model, mode=mode), 1):
                 rows.append(dict(scenario_id=s["id"], version=ver, rank=rank,
                                  article_id=r["article_id"], similarity=r["similarity"]))
     runs = pd.DataFrame(rows)
-    _run_path(model).parent.mkdir(parents=True, exist_ok=True)
-    runs.to_csv(_run_path(model), index=False)
+    path = _run_path(model, mode)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    runs.to_csv(path, index=False)
 
+    every = pd.concat([pd.read_csv(f, dtype={"article_id": str}, usecols=["scenario_id", "article_id"])
+                       for f in sorted(path.parent.glob("*.csv"))])
     done = _labels()
-    todo = (runs[["scenario_id", "article_id"]].drop_duplicates()
+    todo = (every[["scenario_id", "article_id"]].drop_duplicates()
             .merge(done[["scenario_id", "article_id"]], how="left", indicator=True)
             .query("_merge == 'left_only'").drop(columns="_merge"))
 
@@ -164,15 +177,33 @@ def run(model: str = semantic.DEFAULT_MODEL) -> None:
     sheet = sheet.sample(frac=1, random_state=0).reset_index(drop=True)
     sheet.to_csv(EVAL_DIR / "to_label.csv", index=False)
 
-    print(f"{model}：{len(SCENARIOS)} 個情境 × {len(VERSIONS)} 版 × 前 {K} 件 → {len(runs)} 筆結果")
-    print(f"  不重複的 (情境, 商品) 共 {len(runs[['scenario_id', 'article_id']].drop_duplicates())} 組，"
-          f"已標過 {len(runs[['scenario_id', 'article_id']].drop_duplicates()) - len(todo)} 組，"
-          f"待標記 {len(todo)} 組 → {EVAL_DIR / 'to_label.csv'}")
+    pairs = runs[["scenario_id", "article_id"]].drop_duplicates()
+    new = len(pairs.merge(done[["scenario_id", "article_id"]], how="left", indicator=True)
+              .query("_merge == 'left_only'"))
+    print(f"{path.stem}：{len(SCENARIOS)} 個情境 × {len(VERSIONS)} 版 × 前 {K} 件 → {len(runs)} 筆結果")
+    print(f"  不重複的 (情境, 商品) 共 {len(pairs)} 組，已標過 {len(pairs) - new} 組，還沒標 {new} 組")
+    print(f"  runs/ 全部結果檔合計待標記 {len(todo)} 組 → {EVAL_DIR / 'to_label.csv'}")
 
 
-def score(model: str = semantic.DEFAULT_MODEL) -> pd.DataFrame:
-    """每個情境、每個版本的相關率（前 12 件裡相關的比例），以及兩個版本的平均。"""
-    runs = pd.read_csv(_run_path(model), dtype={"article_id": str})
+def score(model: str = semantic.DEFAULT_MODEL, mode: str = "text") -> pd.DataFrame:
+    """每個情境、每個版本的相關率（前 12 件裡相關的比例），以及兩個版本的平均。
+
+    mode="all"：三種模式各算一次（沒跑過的跳過），最後列 模式 × 版本 的平均相關率總表。
+    """
+    if mode == "all":
+        summary = {}
+        for m in semantic.MODES:
+            if not _run_path(model, m).exists():
+                print(f"== {m}：還沒跑過（python eval_semantic.py run --mode {m}），跳過\n")
+                continue
+            print(f"== {m}")
+            summary[m] = score(model, m).mean()
+            print()
+        table = pd.DataFrame(summary).T[list(VERSIONS)]
+        print("平均相關率（模式 × 版本）")
+        print(table.map(lambda x: f"{x:.1%}").to_string())
+        return table
+    runs = pd.read_csv(_run_path(model, mode), dtype={"article_id": str})
     lab = _labels()
     m = runs.merge(lab[["scenario_id", "article_id", "relevant"]], how="left")
     missing = m["relevant"].isna().sum()
@@ -230,15 +261,17 @@ def main() -> None:
     for name in ("run", "score"):
         sp = sub.add_parser(name)
         sp.add_argument("--model", default=semantic.DEFAULT_MODEL, choices=list(semantic.MODELS))
+        sp.add_argument("--mode", default="text",
+                        choices=list(semantic.MODES) + (["all"] if name == "score" else []))
     sp = sub.add_parser("review")
     sp.add_argument("-n", type=int, default=40)
     sub.add_parser("agree")
 
     a = p.parse_args()
     if a.cmd == "run":
-        run(a.model)
+        run(a.model, a.mode)
     elif a.cmd == "score":
-        score(a.model)
+        score(a.model, a.mode)
     elif a.cmd == "review":
         review(a.n)
     else:
