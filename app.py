@@ -56,11 +56,20 @@ def warm_search() -> None:
 
 warm_search()
 
-if "agent" not in st.session_state:
+
+def new_conversation() -> None:
+    """A fresh agent forgets the criteria and lists; the chat history is cleared too."""
     st.session_state.agent = A.Agent(member, client)
     st.session_state.messages = []
 
-st.title("🛍️ H&M Shopping Assistant")
+
+if "agent" not in st.session_state:
+    new_conversation()
+
+title, button = st.columns([4, 1], vertical_alignment="center")
+title.title("🛍️ H&M Shopping Assistant")
+button.button("↻ New chat", on_click=new_conversation, use_container_width=True,
+              disabled=not st.session_state.messages, help="Start over: clears the chat and all criteria")
 
 
 def show(text: str) -> None:
