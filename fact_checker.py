@@ -227,9 +227,14 @@ def strip_violations(text: str, seen: dict, cards: list[dict] | None = None, all
 def autofix(text: str, seen: dict, cards: list[dict] | None = None, allow_style: bool = False) -> str:
     """不用 LLM 重寫就能修的違規，程式直接修（省一次 LLM 呼叫，約 2–4 秒）：
 
-    - 直接寫出的商品名稱 → 換成 [[item:編號]]（同名有好幾件時，取清單裡排最前面的）
+    - 直接寫出的商品名稱 → 換成 [[item:編號]]
     - 沒有描述卻講版型、材質 → 刪掉那一句
     編造的編號、數字、比較級是事實錯誤，留給 LLM 重寫。
+
+    **同名商品**：H&M 同一款不同顏色是不同編號、同一個名稱（兩件都叫 Ohlsson）。一句話裡已經用
+    [[item:編號]] 提到其中一件時，同一句的名稱指的就是那一件（「[[item:A]] is the Ohlsson sweater
+    in Mole」）；句子裡沒提到同名的商品，才取清單裡排最前面的那件。以前一律取最前面的，同一句就會
+    變成兩件不同的商品（Ohlsson [12] is the Ohlsson [10]…）。
     """
     order = {c["article_id"]: i for i, c in enumerate(cards or [])}
     by_name: dict[str, tuple[str, str]] = {}
@@ -237,12 +242,19 @@ def autofix(text: str, seen: dict, cards: list[dict] | None = None, allow_style:
         name = it.get("name") or ""
         if len(name) >= 4:
             by_name.setdefault(name.lower(), (aid, name))
-    for key in sorted(by_name, key=len, reverse=True):          # 長的先換，避免短名稱吃掉長名稱的一部分
-        aid, name = by_name[key]
-        core = _name_re(name)
-        # 前後的引號也一起換掉
-        pat = re.compile(r"(?:[\"“]\s*)?" + core.pattern + r"(?:\s*[\"”])?(?!\]\])", core.flags)
-        text = pat.sub(f"[[item:{aid}]]", text)
+    keys = sorted(by_name, key=len, reverse=True)               # 長的先換，避免短名稱吃掉長名稱的一部分
+    parts = []
+    for part in _SENT_STRIP.split(text):
+        here = [a for a in _PLACEHOLDER.findall(part) if a in seen]
+        for key in keys:
+            aid, name = by_name[key]
+            aid = next((a for a in here if (seen[a].get("name") or "").lower() == key), aid)
+            core = _name_re(name)
+            # 前後的引號也一起換掉
+            pat = re.compile(r"(?:[\"“]\s*)?" + core.pattern + r"(?:\s*[\"”])?(?!\]\])", core.flags)
+            part = pat.sub(f"[[item:{aid}]]", part)
+        parts.append(part)
+    text = "".join(parts)
     text = re.sub(r"(\[\[item:\d{10}\]\])\s*\[\d+\]", r"\1", text)   # 名稱 [3] → 去掉 LLM 自己寫的編號
     # LLM 同時寫了 [[item:X]] 和名稱時，名稱換完會變成同一件出現兩次：並排（X X）或括號裡再講一次
     #（X (X, yellow)），只留第一個
@@ -254,23 +266,35 @@ def autofix(text: str, seen: dict, cards: list[dict] | None = None, allow_style:
 
 
 def render(text: str, seen: dict, cards: list[dict]) -> tuple[str, list[dict]]:
-    """把 [[item:ID]] 換成名稱與卡片編號，最後附上所有商品卡。回傳 (給人看的文字, 卡片)。"""
+    """把 [[item:ID]] 換成名稱與卡片編號，最後附上所有商品卡。回傳 (給人看的文字, 卡片)。
+
+    同一件商品在同一句裡第二次出現時只寫名稱、不再加編號：「Ohlsson [12] is the Ohlsson sweater in
+    Mole」，而不是「Ohlsson [12] is the Ohlsson [12] sweater」。
+    """
     cards = list(cards)
+    shown: set[str] = set()                      # 這一句已經寫過編號的商品
 
     def sub(m):
         aid = m.group(1)
         if aid not in seen:
             return ""
+        if aid in shown:
+            return seen[aid]["name"]
+        shown.add(aid)
         if all(c["article_id"] != aid for c in cards):
             cards.append(seen[aid])
         n = next(i for i, c in enumerate(cards, 1) if c["article_id"] == aid)
         return f"{seen[aid]['name']} [{n}]"
 
+    def per_sentence(part: str) -> str:
+        shown.clear()
+        return _PLACEHOLDER.sub(sub, part)
+
     def bare(m):
         aid = m.group(0).zfill(10)
         return seen[aid]["name"] if aid in seen else ""
 
-    body = _PLACEHOLDER.sub(sub, text)
+    body = "".join(per_sentence(p) for p in _SENT_STRIP.split(text))
     body = _BARE_ID.sub(bare, body)
     body = re.sub(r"[ \t]+\n", "\n", body).strip()
     if cards:

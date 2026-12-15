@@ -178,6 +178,32 @@ def test_autofix_collapses_name_repeated_in_parentheses():
     assert out == f"[[item:{A1}]] (black) is a good start.", out
 
 
+# 同名不同色（同一款兩個顏色）：12-14 實際對話出現「Ohlsson [12] is the Ohlsson [10] sweater in Mole」
+SW1, SW2 = "0730683050", "0730683001"
+TWINS = {SW1: {**_item(SW1, "Ohlsson", "mid", 24.99, {}), "colour": "Black"},
+         SW2: {**_item(SW2, "Ohlsson", "mid", 24.99, {}), "colour": "Mole"}}
+TWIN_CARDS = [TWINS[SW1], TWINS[SW2]]                      # 黑色排在前面
+
+
+def test_autofix_same_name_points_to_item_in_sentence():
+    out = fc.autofix(f"[[item:{SW2}]] is the Ohlsson sweater in Mole.", TWINS, TWIN_CARDS)
+    assert SW1 not in out, out                             # 不能變成清單第一件（黑色）
+    assert out.count(f"[[item:{SW2}]]") == 2, out
+
+
+def test_autofix_same_name_without_item_in_sentence_uses_first_card():
+    out = fc.autofix("Have a look at Ohlsson.", TWINS, TWIN_CARDS)
+    assert out == f"Have a look at [[item:{SW1}]].", out
+
+
+def test_render_names_repeated_item_once_per_sentence():
+    fixed = fc.autofix(f"[[item:{SW2}]] is the Ohlsson sweater in Mole. [[item:{SW2}]] is also mid-range.",
+                       TWINS, TWIN_CARDS)
+    text, _ = fc.render(fixed, TWINS, TWIN_CARDS)
+    body = text.split("\n\n")[0]
+    assert body == "Ohlsson [2] is the Ohlsson sweater in Mole. Ohlsson [2] is also mid-range.", body
+
+
 def test_strip_violations_keeps_clean_sentences():
     out = fc.strip_violations("The first sentence is fine. This one costs €20. The last one is fine too.", SEEN, CARDS)
     assert out == "The first sentence is fine. The last one is fine too.", out
