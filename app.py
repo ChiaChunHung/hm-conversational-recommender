@@ -69,7 +69,7 @@ if "agent" not in st.session_state:
 title, button = st.columns([4, 1], vertical_alignment="center")
 title.title("🛍️ H&M Shopping Assistant")
 button.button("↻ New chat", on_click=new_conversation, use_container_width=True,
-              disabled=not st.session_state.messages, help="Start over: clears the chat and all criteria")
+              help="Start over: clears the chat and all criteria")
 
 
 def show(text: str) -> None:
