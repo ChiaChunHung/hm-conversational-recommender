@@ -116,8 +116,14 @@ data/images/010/0108775015.jpg      ← data/images/<first 3 digits>/<article_id
 
 Apart from the cards, the photos are used by the photo search below. Recommendations and the
 other evaluations are the same without them. If the folder is missing, or a product has no photo
-(442 of the 105,542 products), the card shows a grey "No photo" box of the same size. Like the
+(442 of the 105,542 products), the card shows a "No photo" box of the same size. Like the
 rest of the data, the photos are never committed.
+
+**H&M logo (optional: web chat header).** The logo is H&M's trademark, so it is not in the repo.
+To show it, save the SVG from Wikimedia Commons
+(<https://commons.wikimedia.org/wiki/File:H%26M-Logo.svg>) as `data/brand/H&M-Logo.svg`. Without
+it the header shows the letters "H&M" in red; nothing else changes. The web chat's colours and
+fonts are in `.streamlit/config.toml`.
 
 **Photo search (optional).** Product descriptions mostly cover fabric and cut, so styles such as
 "minimalist", "vintage" or "floral" are often missing from the text but visible in the photo.
