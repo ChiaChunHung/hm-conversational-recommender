@@ -157,7 +157,7 @@ Each message starts with [Dialogue state]: the current criteria, the last list s
 
 ## intent (pick one)
 - recommend: wants you to pick or recommend for them ("recommend me a dress", "anything that suits me", "pick some for me")
-- search: describes a specific thing or occasion ("a dress for a wedding", "a loose linen shirt")
+- search: describes a specific thing or occasion ("a dress for a wedding", "a loose linen shirt"). **Also search when an occasion or use comes up in the middle of a conversation** ("for a funeral", "fit wedding" after a list was shown): keep the current criteria (no reset) and write query_en. An occasion is never a refine and never a text_attrs value
 - find_by_name: names a product or a line ("the Perrie trousers")
 - similar: "similar to item N", "like the second one"
 - item_info: asks about the details, fabric, price or other colours of a listed item
@@ -254,11 +254,12 @@ class DialogueState:
         self.last_recommendations: list[dict] = []
         self.last_action: str | None = None
         self.followups = 0
+        self.pending_search = False        # 上一輪為了語意檢索追問類別，描述記在 slots["query_en"]
 
     def snapshot(self) -> dict:
         return {"has_history": self.has_history, "slots": copy.deepcopy(self.slots),
                 "budget_known": self.budget_known, "followups": self.followups,
-                "last_action": self.last_action,
+                "last_action": self.last_action, "pending_search": self.pending_search,
                 "last_recommendations": [i["article_id"] for i in self.last_recommendations]}
 
     def active_slots(self) -> dict:
@@ -402,9 +403,17 @@ def decide(st: DialogueState, ex: dict, changed: list[str]) -> tuple[str, dict]:
             return st.last_action, {"rerun": True}
         intent = "recommend"
 
+    # 上一輪為了語意檢索追問類別，這一輪補上了 → 用記住的描述（slots["query_en"]）做語意檢索
+    if st.pending_search and st.has_category() and st.slots["query_en"] and intent in (
+            "recommend", "search", "unclear"):
+        return "semantic_search", {}
+
     # 只有類別加顏色、沒有風格描述（「我要紅色褲子」）→ 不用語意檢索，條件篩選＋推薦引擎就是最好的答案，
     # 會員還能拿到個人化排序
     if intent == "search" and ex.get("query_en") and ex.get("style_preference", True):
+        # 只講場合、沒講類別（「for funeral」）→ 先問類別：描述檢索不管類別，會混到不相干的東西
+        if not st.has_category() and not forced:
+            return "clarify", {"missing": ["category"], "for_search": True}
         return "semantic_search", {}
 
     if intent == "unclear" and not forced:
@@ -993,6 +1002,7 @@ class Agent:
             st.slots["query_en"] = ex["query_en"]
         changed = [k for k in st.slots if st.slots[k] != slots_before[k]]   # 真的有變的欄位
         action, detail = decide(st, ex, changed)                        # ③
+        st.pending_search = action == "clarify" and bool(detail.get("for_search"))
         if action == "similar_items":
             n = detail["ref_index"]
             ref = st.last_recommendations[n - 1] if n <= len(st.last_recommendations) else None
@@ -1365,11 +1375,27 @@ def selftest() -> None:
     ok("B06 類似第 2 件", decide(mem, E("similar", refs=[2]), []) == ("similar_items", {"ref_index": 2}))
     ok("B06 第 99 件超出清單 → 追問", decide(mem, E("similar", refs=[99]), [])[0] == "clarify")
     ok("B08 第 3 件有別的顏色嗎 → 細節", decide(mem, E("item_info", refs=[3]), [])[0] == "get_item_details")
+    st_dress = DialogueState(member)
+    st_dress.apply([_op("set", "product_type", "Dress")])
     st5 = DialogueState(member)
     st5.apply([_op("set", "product_type", "Trousers"), _op("set", "colour", "Red")])
     ok("問題 5：只有類別加顏色（沒有風格描述）→ 走推薦引擎，不繞語意檢索",
        decide(st5, E("search", q="red trousers", style=False), ["colour"])[0] == "recommend"
-       and decide(DialogueState(member), E("search", q="flowy chiffon dress"), [])[0] == "semantic_search")
+       and decide(st_dress, E("search", q="flowy chiffon dress"), [])[0] == "semantic_search")
+    sf = DialogueState(member)
+    a_, d_ = decide(sf, E("search", q="dark formal modest clothing"), [])
+    ok("只講場合、沒類別（for funeral）→ 先追問類別", a_ == "clarify" and d_.get("for_search") is True, (a_, d_))
+    sf.slots["query_en"], sf.pending_search = "dark formal modest clothing", True
+    sf.apply([_op("set", "product_type", "Dress")])
+    ok("追問後補上類別（a dress）→ 用記住的描述做語意檢索",
+       decide(sf, E("recommend"), ["product_type"])[0] == "semantic_search"
+       and decide(sf, E("search"), ["product_type"])[0] == "semantic_search")
+    sf.pending_search = False
+    ok("沒有待辦的語意檢索 → 照原本的追問政策", decide(sf, E("recommend"), ["product_type"])[0] == "recommend")
+    sf.followups = 3
+    ok("追問 3 輪後只講場合 → 不再追問，直接語意檢索",
+       decide(DialogueState(member), E("search", q="x"), [])[0] == "clarify"
+       and decide(sf, E("search", q="x"), [])[0] == "semantic_search")
     ok("B08b 沒說哪一件、清單有 12 件 → 問第幾件",
        decide(mem, E("item_info"), []) == ("clarify", {"missing": ["which_item"]}))
 
