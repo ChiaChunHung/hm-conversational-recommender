@@ -1,14 +1,14 @@
-# Look of the web chat (app.py): an editorial style, warm off-white, serif headlines, one red accent.
+# Look of the web chat (app.py): hm.com red and white, mixed with the editorial style of the team slides.
 # Fonts are lists: the first one installed on the computer is used. Bodoni 72 and Didot come with macOS;
 # Bodoni Moda and Inter are loaded from Google Fonts in app.py when there is internet; Georgia / Helvetica
 # are the last fallback, so the page always renders.
 [theme]
 base = "light"
-primaryColor = "#C8102E"
-backgroundColor = "#F4F2EE"
-secondaryBackgroundColor = "#EAE7E1"
+primaryColor = "#CC071E"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F2EE"
 textColor = "#141414"
-borderColor = "#D9D5CE"
+borderColor = "#E3E0DA"
 font = "Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"
 headingFont = "'Bodoni 72', 'Bodoni Moda', Didot, Georgia, serif"
 baseRadius = "0"
