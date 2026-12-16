@@ -29,7 +29,8 @@
     不加就是 text，跟原本一樣。每種模式的結果各存一個檔在 runs/，score 照模式分開算。
     python eval_semantic.py score --mode all  三種模式各算一次，最後列一張 模式 × 版本 的總表
 
-所有檔案放在 repo 外面的 data/semantic/eval/。
+所有檔案放在 repo 外面的 data/semantic/eval/。標記另有一份在 repo 的 eval/semantic_labels.csv，
+data/ 裡沒有 labels.csv 時就用它（見 _labels）。
 
 **labels.csv 的格式**：scenario_id, article_id, relevant（1 或 0）, reason（一句話）
 """
@@ -130,10 +131,15 @@ def _run_path(model: str, mode: str = "text", image_model: str = semantic.IMAGE_
     return EVAL_DIR / "runs" / (name.replace("/", "__") + ".csv")
 
 
+# 我們標好的 labels.csv 也放一份在 repo（eval/semantic_labels.csv），讓別人不用重標就能重算相關率。
+# data/ 裡有自己的 labels.csv 時以它為準（重標、加標都寫在那裡）。
+REPO_LABELS = dataset.HERE / "eval" / "semantic_labels.csv"
+
+
 def _labels() -> pd.DataFrame:
-    path = EVAL_DIR / "labels.csv"
-    if path.exists():
-        return pd.read_csv(path, dtype={"article_id": str})
+    for path in (EVAL_DIR / "labels.csv", REPO_LABELS):
+        if path.exists():
+            return pd.read_csv(path, dtype={"article_id": str})
     return pd.DataFrame(columns=["scenario_id", "article_id", "relevant", "reason"])
 
 

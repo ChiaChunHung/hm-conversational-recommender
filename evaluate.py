@@ -223,3 +223,13 @@ def evaluate(con: duckdb.DuckDBPyConnection, test_start: str, test_end: str,
     return {"buyers": len(gt), "segments": len(segs),
             "B0": a0.mean(), "B1": a1.mean(),
             "B0_hit_rate": (a0 > 0).mean(), "B1_hit_rate": (a1 > 0).mean()}
+
+
+if __name__ == "__main__":
+    # python evaluate.py    在保留週（09-16 到 09-22）算 B0、B1 的 MAP@12，就是 README 結果表的前兩列
+    con = dataset.connect()
+    r = evaluate(con, dataset.HOLDOUT_START, dataset.HOLD_END,
+                 dataset.pop_start_for(dataset.HOLDOUT_START))
+    print(f"保留週 {dataset.HOLDOUT_START} 起 7 天，{r['buyers']:,} 位買家")
+    print(f"  B0 全站熱銷   MAP@12 {r['B0']:.5f}")
+    print(f"  B1 分群熱銷   MAP@12 {r['B1']:.5f}")

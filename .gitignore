@@ -21,6 +21,8 @@ secrets.*
 # 而且 Kaggle 競賽資料僅限學術與競賽用途。
 data/
 *.csv
+# 例外：語意搜尋評估的標記是我們自己標的，不是 Kaggle 資料，放進 repo 讓別人能重算相關率
+!eval/semantic_labels.csv
 *.parquet
 
 

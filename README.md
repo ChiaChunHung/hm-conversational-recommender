@@ -49,7 +49,8 @@ is fixed automatically, rewritten once, or has the offending sentence removed.
 
 ## Requirements
 
-- Python 3.10 or later
+- Python 3.12 or later. `numpy` 2.5 and `scipy` 1.18 in `requirements.txt` need 3.12 (`pandas` and
+  `streamlit` need 3.11), so `pip install` fails on older versions. Tested on Python 3.12.0, macOS.
 - Packages in `requirements.txt`. What they are for:
   - `duckdb`, `pandas`, `numpy`, `scipy`: data layer
   - `implicit`: ALS in candidate recall
@@ -62,9 +63,6 @@ is fixed automatically, rewritten once, or has the offending sentence removed.
   - `streamlit`: the web chat (`app.py`)
   - `pillow`: product photos on the web chat cards; `transformers`: used by
     `sentence-transformers` and by the optional photo search. Both are pinned to the tested versions.
-
-Already have a `.venv` from before 12-14? Run `pip install -r requirements.txt` again to get
-`streamlit` and the new pins.
 
 Install into a virtual environment, not the global Python:
 
@@ -82,8 +80,9 @@ Every new terminal needs `source .venv/bin/activate` first (VS Code terminals do
 and the Kaggle competition data may not be redistributed.
 
 Download `articles.csv`, `customers.csv` and `transactions_train.csv` from
-<https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data> and lay
-them out like this:
+<https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data>. You need
+a Kaggle account, and you must accept the competition rules on that page ("Join Competition")
+before the files can be downloaded. Lay them out like this:
 
 ```
 DSO585/                 ← any name
@@ -93,7 +92,7 @@ DSO585/                 ← any name
 
 ```bash
 mkdir DSO585 && cd DSO585
-git clone git@github.com:ChiaChunHung/hm-conversational-recommender.git
+git clone https://github.com/ChiaChunHung/hm-conversational-recommender.git
 mkdir data          # put the three CSVs here
 cd hm-conversational-recommender
 python3 -m venv .venv && source .venv/bin/activate
@@ -172,7 +171,7 @@ price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py
 | `main.py` | Entry point. Only dispatches commands: `setup`, `check`, `chat`, `build` |
 | `dataset.py` | Shared data layer: paths, column types, date boundaries, DuckDB connection |
 | `prepare.py` | CSV → Parquet |
-| `evaluate.py` | Offline evaluation: MAP@12, answer sheet, recall hit rate, baselines B0 / B1 |
+| `evaluate.py` | Offline evaluation: MAP@12, answer sheet, recall hit rate, baselines B0 / B1. `python evaluate.py` prints B0 and B1 on the hold-out week |
 | `recall.py` | Stage 1, candidate recall from four sources (repurchase, segment best-sellers, co-purchase, ALS) |
 | `recall_cv.py` | Four-fold cross-validation of recall settings, recall–budget curves |
 | `recall_checks.py` | Recall checks: data leakage test, ALS reproducibility |
@@ -187,7 +186,7 @@ price rules in `recommend.py` or `filters.py`, rebuild with `python recommend.py
 | `agent.py` | Conversation layer: dialogue state, follow-up policy, engine calls, replies. Spec and acceptance criteria in `docs/agent_spec.md` |
 | `fact_checker.py` | Checks every reply: product IDs, numbers, "best-selling", trends, price bands and style claims must have evidence. Also computes the hallucination rate |
 | `fact_checker_checks.py` | Automated checks for the fact checker (no data or API key needed) |
-| `eval/` | Conversation test sets: `routing_cases.jsonl` (60 sentences used during development), `routing_holdout.jsonl` (40 held-out sentences never used to tune the prompts), `bdd_cases.json` (behaviour criteria), `scenarios.json` (14 multi-turn scripts); all in English |
+| `eval/` | Conversation test sets: `routing_cases.jsonl` (60 sentences used during development), `routing_holdout.jsonl` (40 held-out sentences never used to tune the prompts), `bdd_cases.json` (behaviour criteria), `scenarios.json` (14 multi-turn scripts); all in English. Also `semantic_labels.csv`, our relevance labels for the semantic search evaluation |
 | `eval_simulated.py` | Simulated-customer evaluation: does the conversation make recommendations more accurate (B3 vs B2 vs B2+); results in `docs/simulated_dialogue_eval.md` |
 | `eda.ipynb` | Data exploration behind the modelling decisions |
 
@@ -227,27 +226,33 @@ Offline recommendation quality (hold-out week 2020-09-16 to 09-22, 68,984 custom
 Target was ≥ 0.025. `recommend()` reproduces the offline pipeline exactly (300 customers, zero
 differences) and answers in under 0.05 s at p95.
 
-Conversation (Claude Haiku 5.5):
+Conversation (Claude Haiku 5.5, rerun on 2026-12-15 with the current code and `hybrid` search):
 
 | Measure | 60 development sentences | 40 held-out sentences | Target |
 |---|---|---|---|
-| Routing accuracy: the right action (recommend, search, follow-up question …) | 98.3% | 100% | ≥ 90% |
-| Criteria F1: category, colour, budget … extracted correctly | 0.929 | 0.903 | ≥ 0.85 (KPI: ≥ 0.90) |
-| Response time, p95 (two LLM calls + engine) | 4.8 s | 4.2 s | ≤ 5 s |
+| Routing accuracy: the right action (recommend, search, follow-up question …) | 98.3% | 95% | ≥ 90% |
+| Criteria F1: category, colour, budget … extracted correctly | 0.937 | 0.913 | ≥ 0.85 (KPI: ≥ 0.90) |
+| Response time, p95 (two LLM calls + engine) | 3.5 s | 3.7 s | ≤ 5 s |
 | Replies sent with a fact-check violation | 0 | 0 | 0 |
-| First drafts with a wrong number or claim, before checking | 15% | 5% | — |
+| First drafts with a wrong number or claim, before checking | 17% | 13% | — |
 
 The held-out sentences were never used to tune the prompts. Criteria F1 has two targets in the
 proposal, 0.85 to accept the dialogue layer and 0.90 as the project KPI; both sets meet both,
 the held-out set by a small margin.
 
+The two held-out misses: "Baby clothes in organic cotton" now gets a follow-up question ("what kind
+of item?") instead of a description search, because a description without a product type is
+asked about first (added on 12-14 so that results do not mix unrelated items); and "What colours
+does the Mariette blazer come in?" was read as a question about a product already on screen, and
+none was. Before that change (12-12) the held-out routing was 100%, criteria F1 0.903, p95 4.2 s.
+
 Behaviour criteria (`bdd`, 17 multi-turn cases such as "no black", "long sleeves instead",
 "similar to the second one", "cheaper"; each run 3 times and all 3 must pass): 17 of 17 pass.
 
-The first-draft row is why the fact checker exists: 5–15% of LLM drafts state a rank, sales
-figure or trend that the evidence does not support, and another 10–13% mention fabric or fit
-without a product description to back it. All of these are fixed, rewritten or removed before
-the reply is shown. An evaluation run of 40 sentences costs about US$0.02.
+The first-draft row is why the fact checker exists: 13–17% of LLM drafts in this run (5–15% on
+12-12) state a rank, sales figure or trend that the evidence does not support, and earlier runs
+found another 10–13% that mention fabric or fit without a product description to back it. All of
+these are fixed, rewritten or removed before the reply is shown. An evaluation run of 40 sentences costs about US$0.02.
 
 Semantic search: share of the top 12 results judged relevant on 20 occasion queries ("for a
 wedding", "for camping"), each asked as the raw sentence and as the LLM's rewrite into English
@@ -266,14 +271,50 @@ only is lower on rewritten queries. The labeller sees product text but not the p
 visible only in the photo (for example a floral print described as "All over pattern") may be
 under-counted for `image` and `hybrid`.
 
+## Reproducing the results
+
+Every number above can be recomputed from the three CSVs. Run `python main.py setup` first; the
+table says what else each result needs. Outputs are written to `../data/`, never to the repo.
+
+| Result | Command | Also needs | Time / cost |
+|---|---|---|---|
+| B0, B1 baselines (MAP@12) | `python evaluate.py` | nothing | about 5 s |
+| LightGBM and rank fusion on the hold-out week (MAP@12) | `python -c "import dataset, recall; recall.build(dataset.connect(), dataset.HOLDOUT_START, dataset.HOLD_END, save=True)"` (candidates for the hold-out week), then `python ranking_compare.py holdout` | nothing | about 3 minutes (30 s + 2.5 min) |
+| Four-week rolling comparison of the three ranking models | `python ranking_compare.py` | candidate pools for 2020-08-12 to 2020-09-09 (`recall.build(...)` as above, one week each) | not measured |
+| `recommend()` matches the offline pipeline; latency | `python main.py check` | nothing | — |
+| Conversation: routing, criteria F1, response time, fact-check rows | `python agent.py eval-routing` (60 development sentences) and `python agent.py eval-routing --cases routing_holdout.jsonl` (40 held-out) | API key | about US$0.02 per set |
+| Behaviour criteria (17 cases × 3 runs) | `python agent.py bdd` | API key | — |
+| Semantic search relevance | `python eval_semantic.py run --mode text`, `--mode image`, `--mode hybrid`, then `python eval_semantic.py score --mode all` | photo vectors for `image` / `hybrid` | not measured |
+| Simulated customers (B3 vs B2) | `python recommend.py build --as-of 2020-09-16`, then `python eval_simulated.py --n 100 --seed 585` | API key | about US$0.22 and 30 minutes (from the script's notes) |
+
+Notes:
+
+- **Semantic search labels are in the repo.** The relevance judgements we made
+  (`eval/semantic_labels.csv`, 1,024 (occasion, product) pairs) are not part of the Kaggle data,
+  so we ship them. `eval_semantic.py score` uses them when `../data/semantic/eval/labels.csv`
+  does not exist. If your search returns a product our labels do not cover, `score` prints how
+  many results are unlabelled and leaves them out of the rate.
+- **Rank fusion did not reproduce exactly.** Rerunning `python ranking_compare.py holdout` on
+  2026-12-15 gave LightGBM 0.03248, XGBoost 0.03262, CatBoost 0.03168, rank fusion 0.03246 and
+  segment order 0.01067, the same on two runs. The results table above (LightGBM 0.0324, rank
+  fusion 0.0327) was recorded on 2026-11-22. LightGBM and segment order match; rank fusion,
+  XGBoost and CatBoost are 0.0001–0.0004 off, and we have not found the cause (the ranking code
+  and the library versions pinned in `requirements.txt` have not changed since).
+- **LLM results vary a little between runs.** The conversation measures call Claude, whose
+  output is not exactly the same every time, so expect small differences in routing accuracy,
+  criteria F1, response time and the first-draft row. When we reran them on 2026-12-15, the
+  B0 / B1 baselines and the semantic search scores came out exactly the same, and
+  `python main.py check` passed.
+- **Hardware and run time.** We ran everything on an Apple M4 Pro laptop. We have not measured
+  how long a full `python main.py setup` takes or how much memory it needs; the times in the
+  table above are the ones we measured.
+
 ## Known limitations
 
-- **Response time.** p95 meets the 5 s target (4.2–4.8 s), but with little margin. The median
-  is about 2.6 s, mostly the two LLM calls; the engine usually answers in under 0.3 s. The slowest
-  replies (about 8.6 s) are the first description search after start-up, which loads the
-  embedding model. These timings were measured with text-only search. With `hybrid`, loading both
-  models takes about 8 s on the first search, and a warm search takes about 0.2 s (p95 about
-  0.3 s, versus 0.2 s for text). The web chat now loads the models at start-up; `main.py chat`
+- **Response time.** p95 meets the 5 s target (3.5–3.7 s on 12-15, with `hybrid` search). The
+  median is about 2.2 s, mostly the two LLM calls; the engine usually answers in under 0.3 s. The
+  slowest replies (9–12 s) are the first description search after start-up, which loads the text
+  and photo models (about 8 s); after that a search takes about 0.2 s. The web chat now loads the models at start-up; `main.py chat`
   and `agent.py once` still load them on the first description search.
 - **Not yet done:** the human evaluation (10 people × 5 scenarios) and the A/B test design. The
   simulated evaluation ran 100 of the 300 conversations planned in the proposal (B3 56% vs B2 7%,
@@ -304,7 +345,15 @@ columnar engine is built for; SQLite stores rows and is built for fetching or up
 records. DuckDB also queries CSV and Parquet files directly, reading only what each query needs,
 so the 3.7 GB of data never has to be loaded into memory or imported into tables first.
 
-## After cloning
+## For team members
+
+The rest of this README is for the four of us working on the code. You do not need it to
+reproduce the results.
+
+Already have a `.venv` from before 12-14? Run `pip install -r requirements.txt` again to get
+`streamlit` and the new pins.
+
+### After cloning
 
 Enable the repo's git hook once per clone:
 
@@ -317,7 +366,7 @@ when the two copies of the project proposal differ: the original lives in the te
 outside the repo, and the repo holds a copy. Without the notes folder the hook does nothing.
 To skip it once: `git commit --no-verify`.
 
-## Working together
+### Working together
 
 1. Branch before changing anything: `git switch -c feature/what-you-are-doing`
 2. Check what will be committed: `git status`
