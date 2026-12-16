@@ -220,8 +220,8 @@ Offline recommendation quality (hold-out week 2020-09-16 to 09-22, 68,984 custom
 |---|---|
 | B0: store-wide best-sellers, last 14 days | 0.00710 |
 | B1: best-sellers by segment (age band × index group, e.g. Ladieswear, Divided) | 0.00927 |
-| Two-stage engine, LightGBM (served) | 0.0324 |
-| Two-stage engine, rank fusion of three models | 0.0327 |
+| Two-stage engine, LightGBM (served) | 0.03248 |
+| Two-stage engine, rank fusion of three models | 0.03246 |
 
 Target was ≥ 0.025. `recommend()` reproduces the offline pipeline exactly (300 customers, zero
 differences) and answers in under 0.05 s at p95.
@@ -294,12 +294,12 @@ Notes:
   so we ship them. `eval_semantic.py score` uses them when `../data/semantic/eval/labels.csv`
   does not exist. If your search returns a product our labels do not cover, `score` prints how
   many results are unlabelled and leaves them out of the rate.
-- **Rank fusion did not reproduce exactly.** Rerunning `python ranking_compare.py holdout` on
-  2026-12-15 gave LightGBM 0.03248, XGBoost 0.03262, CatBoost 0.03168, rank fusion 0.03246 and
-  segment order 0.01067, the same on two runs. The results table above (LightGBM 0.0324, rank
-  fusion 0.0327) was recorded on 2026-11-22. LightGBM and segment order match; rank fusion,
-  XGBoost and CatBoost are 0.0001–0.0004 off, and we have not found the cause (the ranking code
-  and the library versions pinned in `requirements.txt` have not changed since).
+- **The ranking scores were rerun.** The LightGBM and rank fusion rows in the results table come
+  from `python ranking_compare.py holdout` on 2026-12-15 (identical on two runs; XGBoost 0.03262,
+  CatBoost 0.03168, segment order 0.01067). On 2026-11-22 the same command gave LightGBM 0.0324,
+  XGBoost 0.0324, CatBoost 0.0321 and rank fusion 0.0327. We have not found why rank fusion,
+  XGBoost and CatBoost moved by 0.0001–0.0004 (the ranking code and the library versions pinned
+  in `requirements.txt` have not changed since); LightGBM, the served model, did not.
 - **LLM results vary a little between runs.** The conversation measures call Claude, whose
   output is not exactly the same every time, so expect small differences in routing accuracy,
   criteria F1, response time and the first-draft row. When we reran them on 2026-12-15, the
